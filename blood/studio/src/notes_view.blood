@@ -1,0 +1,141 @@
+namespace studio
+
+priv fn note_list() -> ui.Id { project_deck().child("library").child("items") }
+
+priv fn note_focus(mut cmds: ui.Cmds<Action>, notes: Notes) {
+    let key = current_note(notes)
+    let card = note_list().child(key)
+    if editing_note(notes, key) { cmds.focus(card.child("entry").child("text")) }
+    else if !key.is_empty() { cmds.focus(card.child("summary").child("hit")) }
+}
+
+priv fn reveal_note(mut scene: ui.Scene<Action>, mut s: Editor) -> bool {
+    if !s.left || s.full || s.tab != .Notes { s.notes.reveal = .None; return false }
+    let .Some(key) = s.notes.reveal else { return false }
+    // Input can arrive after drawing. Wait for the new card, including its
+    // editor, before measuring; the previous frame may still show Assets.
+    let list = note_list()
+    let id = list.child(key)
+    if scene.rect_of(id.child("entry")).is_some() != editing_note(s.notes, key) { return false }
+    let .Some(view) = scene.rect_of(list) else { return false }
+    let .Some(card) = scene.rect_of(id) else { return false }
+    let delta = if card.y < view.y || card.h > view.h { card.y-view.y }
+        else { std.num.max(0.0, card.y+card.h-view.y-view.h) }
+    if delta.abs() > 0.5 && scene.scroll_range_of(list) is .Some(range) &&
+        scene.eph.scroll_by(list, delta, range.most, scene.now_ns) { return true }
+    // Focus can be rejected while the field is clipped. Retry once, after
+    // the scroll is presented, through the same command as a visible card.
+    s.notes.reveal = .None
+    if s.popup is .Closed && scene.focused().is_none() {
+        ui.dispatch_with(mut scene, mut s, .Note { id: current_note(s.notes), event: .Focus }, screen, handle)
+        return true
+    }
+    false
+}
+
+priv fn note_flags(mut v: ui.View<Action>, s: Editor, starts: Vec<i64>, start: i64, span: i64, width: f32) {
+    let active = current_note(s.notes)
+    // Keep the selected flag above the playhead and any coincident notes.
+    for selected in [false, true] {
+        if selected && active.is_empty() { break }
+        for n in s.project.cut.notes {
+            if (active == n.id) != selected { continue }
+            let at = note_frame(s.project.cut, starts, n)
+            if at < start || at >= start+span { continue }
+            let left = std.num.clamp((at-start).to_f32()*width/span.to_f32()-10.0, 0.0, width-20.0)
+            let title = if selected { "Selected note: ${n.text}" } else { "Edit note: ${n.text}" }
+            let dark = dark_appearance(s)
+            let fill: u32 = if selected { if dark { 0x74511b } else { 0xffcf6c } }
+                else if dark { 0x3d321e } else { 0xffedc7 }
+            v.row("pin-${n.id}", ui.Box { h: fixed(35.0), align: .End, pad: ui.Insets { left: GUTTER+left } }) { mut v =>
+                button(mut v, s, "flag", title, "Flag", .Note { id: n.id.clone(), event: .Open }, 20.0, 20.0, "",
+                    fill, if selected { ACTIVE } else { LINE }, 14.0)
+            }
+        }
+    }
+}
+
+priv fn remove_note_button(mut v: ui.View<Action>, s: Editor, id: str) {
+    button(mut v, s, "remove", "Remove note", "Trash2", .Note { id: id.clone(), event: .Remove }, 26.0, 28.0)
+}
+
+priv fn note_status(mut v: ui.View<Action>, s: Editor, id: str, status: str, editing: bool, compact: bool) {
+    v.row("status", ui.Box { gap: 3.0, align: .Center }) { mut v =>
+        v.describe_label("Note status")
+        for name in ["open", "addressed", "accepted"] {
+            let selected = name == status
+            let width = v.measure_text(name, face(11.0, 1))+9.0
+            v.stack(name, ui.Box { w: fixed(width), h: fixed(25.0),
+                style: paint(mut v, s, if selected { SELECTED } else { WHITE }, 5.0, if selected { OUTLINE } else { LINE }) }) { mut v =>
+                v.row("face", ui.Box { h: .Fill, align: .Center, justify: .Center }) { mut v =>
+                    label(mut v, s, name, 11.0)
+                }
+                let action = Action.Note { id: id.clone(), event: .Status { value: name.clone() } }
+                hit(mut v, "Note status: $name", action.clone())
+                v.describe_radio(selected)
+                v.on_key(.Enter, ui.Mods {}, action.clone())
+                v.on_key(.Space, ui.Mods {}, action.clone())
+                if editing { note_keys(mut v, id) }
+            }
+        }
+        if !editing && !compact {
+            v.rect("gap", ui.Box { w: .Fill })
+            remove_note_button(mut v, s, id)
+        }
+    }
+}
+
+priv fn note_card(mut v: ui.View<Action>, s: Editor, note: clawcut.Note, at: i64, width: f32) {
+    let id = note.id
+    let selected = current_note(s.notes) == id
+    let editing = editing_note(s.notes, id)
+    let draft = note_draft(s.notes, id)
+    let status = if draft is .Some(i) { s.notes.drafts[i].status.clone() } else { note.status.clone() }
+    let text = if draft is .Some(i) { s.notes.drafts[i].field.value.clone() } else { note.text.clone() }
+    let when = if note.clip.is_some() { "${timecode(at)} · Clip" }
+        else if note.end is .Some(end) { "${timecode(at)} – ${timecode(end)}" } else { timecode(at) }
+    v.col(id, ui.Box { gap: 6.0, pad: ui.Insets.all(7.0),
+        style: paint(mut v, s, WHITE, 7.0, if selected { ACTIVE } else { LINE }) }) { mut v =>
+        v.stack("summary", ui.Box {}) { mut v =>
+            v.col("face", ui.Box { gap: 4.0 }) { mut v =>
+                v.text_box("at", when, .Fill, .Hug, v.style(ui.Style { font: face(11.0, 4), color: ink(s, DIM) }))
+                if !editing {
+                    v.text_box("text", text, .Fill, .Hug, v.style(ui.Style { font: face(13.0, 0), color: ink(s, TEXT) }))
+                    if text != note.text || status != note.status { label(mut v, s, "Unsaved draft", 11.0, 1, DIM) }
+                }
+            }
+            let action = Action.Note { id: id.clone(), event: .Open }
+            hit(mut v, "Edit note at $when: $text", action.clone())
+            v.on_key(.Enter, ui.Mods {}, action.clone())
+            v.on_key(.Space, ui.Mods {}, action.clone())
+        }
+        if editing && draft is .Some(i) { note_field(mut v, s, s.notes.drafts[i], width-14.0) }
+        let compact = width < 224.0
+        note_status(mut v, s, id, status, editing, compact)
+        if editing || compact {
+            v.row("actions", ui.Box { gap: 3.0, align: .Center }) { mut v =>
+                remove_note_button(mut v, s, id)
+                if editing {
+                    v.rect("gap", ui.Box { w: .Fill })
+                    button(mut v, s, "cancel", "Cancel", "", .Note { id: id.clone(), event: .Cancel }, 57.0, 28.0, "Cancel", CONTROL)
+                    button(mut v, s, "save", "Save note", "", .Note { id: id.clone(), event: .Save }, 73.0, 28.0, "Save note", SELECTED, OUTLINE, 15.0, !text.trim().is_empty())
+                }
+            }
+        }
+    }
+}
+
+priv fn note_notice(mut v: ui.View<Action>, s: Editor, suppress: bool) {
+    let shade = v.style(ui.Style { overlay: true, bg: .Some(ui.Color.from_rgb(TEXT, 0.36)) })
+    v.col("notice", ui.Box { h: .Fill, align: .Center, justify: .Center, style: shade }) { mut v =>
+        v.key(.Escape, ui.Mods {}, .Dismiss)
+        v.col("paper", ui.Box { w: fixed(408.0), pad: ui.Insets.all(20.0), gap: 14.0,
+            style: paint(mut v, s, WHITE, 10.0, LINE) }) { mut v =>
+            v.describe_dialog()
+            label(mut v, s, "Note reopened", 17.0, 2)
+            label(mut v, s, "Editing the text sets the note’s status back to Open.")
+            check_box(mut v, s, "suppress", "Don’t show this again", .ToggleNoteNotice, suppress, true)
+            button(mut v, s, "close", "Continue editing", "", .Dismiss, 140.0, 31.0, "Continue editing", SELECTED)
+        }
+    }
+}

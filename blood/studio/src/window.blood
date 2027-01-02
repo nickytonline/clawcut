@@ -19,6 +19,7 @@ priv struct Job {
     op: str
     rev: i64
     frame: i64
+    continuous: bool = false
     audition: u64 = 0
     cut: clawcut.Cut
     plan: clawcut.Timeline
@@ -26,30 +27,239 @@ priv struct Job {
     assets: Option<Vec<clawcut.Source>> = .None
 }
 
-priv fn submit(s: Editor, session: str, op: str, frame: i64) -> bool needs { std.sys.Fs } {
-    let cut = if op == "frame" { preview_cut(s) } else { s.project.cut.clone() }
-    let rev = if op == "frame" { preview_revision(s) } else { s.rev }
-    let job = Job { op: op.clone(), rev, frame, audition: audition_id(s), cut: cut.clone(),
-        plan: clawcut.compile(cut.clips, s.project.assets),
-        assets: if op == "export" { .Some(visible_assets(s)) } else { .None } }
-    write("$session/$op.json", std.json.encode(job))
+priv fn submit_frame(s: Editor, session: str, frame: i64, ahead: bool = false) -> Option<i64> needs { std.sys.Fs } {
+    let cut = preview_cut(s)
+    let continuous = ahead || s.playback == .Playing || (frame == 0 && audition_id(s) == 0)
+    let job = Job { op: "frame", rev: preview_revision(s), frame, continuous, audition: audition_id(s), cut: cut.clone(),
+        plan: clawcut.compile(cut.clips, s.project.assets) }
+    if !write("$session/frame.json", std.json.encode(job)) { return .None }
+    .Some(frame+preview_count(job)-1)
 }
 
 priv fn frame_failed(mut s: Editor, serial: u64, mut requested: str) {
     if serial != audition_id(s) { return }
     // Don't keep retrying a failed frame on every redraw.
-    requested = "${preview_revision(s)}-${preview_frame(s)}"
+    requested = preview_key(preview_revision(s), preview_frame(s))
     if serial != 0 { s.audition = .Failed { audio: false } }
     s.status = "Preview frame unavailable"
     s.playback = .Paused
 }
 
-priv fn shell(_s: Editor, mut sh: ui.app.Shell<ui.app.Main, Action>) {
-    sh.window(ui.app.MAIN, "Clawcut", 1400.0, 900.0)
+pub extern service AppIdentity {
+    @target(os: "macos")
+    fn window(icon: [u8]) = "clawcut_window_identity"
+    @target(os: "macos")
+    fn system_dark() -> i32 = "clawcut_system_dark"
+    @target(os: "macos")
+    fn install_menu(host: u64, labels: [u8]) = "clawcut_menu_install"
+    @target(os: "windows")
+    fn add_menu(tag: u32, group: u32, divider: u32, caption: [u8]) -> i32 = "clawcut_menu_add"
+    @target(os: "windows")
+    fn attach_menu(host: u64) = "clawcut_menu_attach"
+    @target(os: "macos", os: "windows")
+    fn enable_menu(mask: u32) = "clawcut_menu_enable"
+    @target(os: "macos", os: "windows")
+    fn take_menu() -> u32 = "clawcut_menu_take"
+    @target(os: "macos", os: "windows")
+    fn remove_menu() = "clawcut_menu_remove"
 }
 
-priv fn update(mut s: Editor, move msg: Action, mut _cmds: ui.Cmds<Action>) {
+priv fn shell(s: Editor, mut sh: ui.app.Shell<ui.app.Main, Action>) {
+    let spec = ui.app.WindowSpec.standard(1400.0, 900.0)
+    spec.theme = if dark_appearance(s) { .Dark } else { .Light }
+    sh.window_with(ui.app.MAIN, "Clawcut", spec)
+    sh.on_change(|info| .BarWindow { focused: info.focused })
+    sh.on_close(.Leave { target: .Close })
+    sh.on_quit(.Leave { target: .Close })
+}
+
+priv fn agent_id(dock: Dock) -> ui.Id {
+    let workspace = ui.Id.root().child("workspace").child("editor").child("workspace")
+    let parent = if dock == .Above { workspace.child("desk").child("deck") } else { workspace }
+    parent.child("agent")
+}
+
+priv fn composer_id(dock: Dock) -> ui.Id {
+    agent_id(dock).child("composer").child("box")
+}
+
+priv fn question_id(dock: Dock = .Right) -> ui.Id {
+    composer_id(dock).child("entry").child("question")
+}
+
+priv fn update(mut s: Editor, move msg: Action, mut cmds: ui.Cmds<Action>) {
+    if msg is .JoinFocus { target: .Skip { state } } {
+        if s.popup is .Tool { tool: .Cuts } { s.joins.skip = state }
+        return
+    }
+    if msg is .JoinFocus { target } { join_focus(s, target, mut cmds); return }
+    let jumping = msg is .JoinReview { event: .Jump, revision, key } && revision == s.rev &&
+        s.popup is .Tool { tool: .Cuts } && (s.joins.current ?? "") == key && cut_edges(s, picture_track(s)).len() > 10
+    if msg is .Note { id, event: .Focus } {
+        if s.left && !s.full && s.tab == .Notes && s.popup is .Closed && s.review is .Idle &&
+            s.storage == .Idle && s.work is .Idle && current_note(s.notes) == id {
+            note_focus(mut cmds, s.notes)
+        }
+        return
+    }
+    if msg is .ProjectNav { key } {
+        project_nav(mut s, key, mut cmds)
+        return
+    }
+    if msg is .BarKey { from_menu: false, key } && s.popup is .Closed {
+        if editor_key(s, key) is .Some(action) { update(mut s, move action, mut cmds) }
+        return
+    }
+    if msg is .BarWindow { .. } { act(mut s, move msg); return }
+    if s.popup is .ModelPicker && msg is .Setup { event: .Models { event: .Highlight { index } } } {
+        model_focus(mut cmds, s, .Some(index))
+        return
+    }
+    if s.popup is .AssetPicker && msg is .Reference { event: .Move { from, step } } {
+        if step == 1 || step == -1 { reference_focus(mut cmds, s, from, step) }
+        return
+    }
+    if s.popup is .Prompts && msg is .Prompts { event: .Move { from, step } } {
+        if step == 1 || step == -1 { prompt_focus(mut cmds, s, from, step) }
+        return
+    }
+    if keyboard_review(s) && msg is .ReviewFocus { control } {
+        cmds.focus(review_control(control))
+        return
+    }
+    let sources = s.transcript.view is .Sources { .. }
+    let selecting_tab = msg is .Library { .. } && s.left && !s.full && s.popup is .Closed
+    let note = msg is .Note { event: .Open | .Cancel | .Save | .Compose { event: .Point { .. } }, .. }
+    let form_point = msg is .Note { id, event: .Compose { event: .Point { .. } } } && id == s.notes.form.body.id
+    let toggle_project = msg is .Sidebar { left: true } && s.popup is .Closed && !s.full
+    let inserting = msg is .Compose { event: .Point { .. } } | .Reference { event: .Drop { .. } | .Remove } | .Prompts { event: .Insert { .. } } |
+        .Panel { panel: .Chat } | .RetryModels
+    let storage = s.storage
+    let previous = s.popup
+    let layout_exit: Option<bool> = if msg is .Layout { event: .Tab { backward } } { .Some(backward) } else { .None }
+    let choosing_report = s.reports.state is .Choosing { .. }
+    let confirming_log = log_confirmation(s.setup.logs)
+    let sending = msg is .Ask | .Sharing { event: .Send } && s.chat is .Idle
+    let cancelling = s.disclosure is .Confirming { .. } && msg is .Sharing { event: .Cancel }
+    let drafting = msg is .Web { event: .Draft { .. }, .. }
+    let refining = msg is .RefineVisual && visual_review(s)
+    let stopping = msg is .CancelQuestion && s.chat is .Queued { .. } | .Inspecting { .. } | .Waiting { .. } | .Web { .. }
+    let revision = s.rev
     act(mut s, move msg)
+    if s.popup is .Layout { highlight: .Some(dock) } { cmds.focus(dock_option(dock)) }
+    if previous is .Layout { .. } && s.popup is .Closed { dock_focus(mut cmds, s, layout_exit) }
+    if revision != s.rev && s.popup is .Tool { tool: .Cuts } {
+        if !boundaries(s).is_empty() { join_focus(s, .Play, mut cmds) }
+        else if s.joins.restoration is .Restored { .. } { cmds.focus(cuts_paper().child("restored").child("undo").child("hit")) }
+        else { join_focus(s, .Done, mut cmds) }
+    }
+    if jumping {
+        if s.joins.jump == .Invalid { cmds.focus(cut_queue_id().child("heading").child("jump").child("number")) }
+        else if s.joins.number.is_empty() { join_focus(s, .Play, mut cmds) }
+    }
+    if previous is .Tool { tool: .Cuts } && s.popup is .Closed {
+        cmds.focus(cut_trigger_id())
+    }
+    if previous is .Closed && s.popup is .Reopened { .. } {
+        cmds.focus(ui.Id.root().child("workspace").child("notice").child("paper").child("close").child("hit"))
+    } else if (note || previous is .Reopened { .. }) && s.popup is .Closed && s.tab == .Notes && s.left {
+        note_focus(mut cmds, s.notes)
+    }
+    if selecting_tab { project_nav(mut s, .Current, mut cmds) }
+    if toggle_project { cmds.focus(project_toggle(s.left)) }
+    if storage != s.storage { export_focus(storage, s.storage, mut cmds) }
+    if previous is .Closed && s.popup is .QuitExport { phase: .Confirm } {
+        cmds.focus(ui.Id.root().child("workspace").child("quit-export").child("paper").child("choices").child("keep").child("hit"))
+    }
+    if previous is .Closed && s.popup is .Sharing {
+        cmds.focus(ui.Id.root().child("workspace").child("sharing").child("paper").child("heading").child("done").child("hit"))
+    }
+    if (previous is .Sharing && s.popup is .Closed) || cancelling {
+        s.dialogue.reveal = .Draft
+        cmds.focus(question_id(s.workspace.dock))
+    }
+    if sending && s.disclosure is .Confirming { .. } {
+        s.dialogue.reveal = .Cancel
+        cmds.focus(composer_id(s.workspace.dock).child("actions").child("cancel").child("hit"))
+    }
+    if drafting || (refining && s.review is .Idle) || (sending && s.chat is .Queued { .. } | .Web { .. }) || (stopping && s.chat is .Idle | .Cancelling { .. }) {
+        cmds.focus(question_id(s.workspace.dock))
+    }
+    if previous is .Menu { target: .Project, .. } && s.popup is .Closed {
+        cmds.focus(ui.Id.root().child("workspace").child("editor").child("toolbar").child("project").child("hit"))
+    }
+    if previous is .Menu { target: .MediaTypes, .. } && s.popup is .Closed {
+        cmds.focus(project_deck().child("library").child("search").child("filter").child("hit"))
+    }
+    if previous is .Menu { target: .Bar { group, .. }, .. } && s.popup is .Closed && s.storage == .Idle {
+        cmds.focus(ui.Id.root().child("workspace").child("editor").child("menubar").child(group_name(group)).child("hit"))
+    }
+    if s.popup is .Menu { target: .Bar { group, .. }, focus, .. } {
+        cmds.focus(ui.Id.root().child("workspace").child("anchor").child(group_name(group)).index(focus).child("hit"))
+    }
+    if previous is .Closed && s.popup is .Prompts { prompt_focus(mut cmds, s, 0, 0) }
+    if previous is .Closed && s.popup is .ModelPicker { model_focus(mut cmds, s, .None) }
+    if previous is .ModelPicker && (s.popup is .Closed || s.models is .Saving { .. }) {
+        cmds.focus(model_trigger(s.workspace.dock))
+    }
+    if previous is .Closed && s.popup is .AssetPicker { reference_focus(mut cmds, s, 0, 0) }
+    if (inserting || previous is .Prompts | .AssetPicker) && s.popup is .Closed { cmds.focus(question_id(s.workspace.dock)) }
+    if !(previous is .Confirm { .. }) && s.popup is .Confirm { task: .Rename, .. } {
+        cmds.focus(draft_id())
+        s.field_selection = .Some(FieldSelection { id: draft_id(), range: .All })
+    }
+    stream_focus(previous, s, mut cmds)
+    if s.popup is .Tool { tool } && (!(previous is .Tool { .. }) || form_point || (previous is .Tool { tool: .Speech } && tool == .Phrases)) {
+        let paper = ui.Id.root().child("workspace").child("tool").child("paper")
+        if tool == .Cuts { join_focus(s, .Play, mut cmds) }
+        else if tool == .Note || tool == .Beat || tool == .Phrases { cmds.focus(paper.child("entry").child("text")) }
+        else if annotation(tool) { cmds.focus(paper.child("entry")) }
+        else { cmds.focus(paper.child("heading").child("done").child("hit")) }
+    }
+    transcript_focus(previous, s, sources, mut cmds)
+    report_focus(previous, s, choosing_report, mut cmds)
+    setup_focus(previous, s.popup, s.workspace.dock, mut cmds)
+    if s.popup is .Settings { page:.Logs } {
+        let paper = ui.Id.root().child("workspace").child("setup").child("paper")
+        if confirming_log.is_empty() && !log_confirmation(s.setup.logs).is_empty() {
+            cmds.focus(paper.child("decision").child("cancel").child("hit"))
+        } else if !confirming_log.is_empty() && s.setup.logs.task is .Idle {
+            if confirming_log == "clear" && !can_clear(s.diagnostics,s.setup.logs) {
+                cmds.focus(paper.child("heading").child("close").child("hit"))
+            } else { cmds.focus(paper.child("actions").child(confirming_log).child("hit")) }
+        }
+    }
+}
+
+// Screenshots read the last presented surface. Dismissing a private
+// dialog can update the editor before that surface has been replaced.
+priv enum CaptureFrame { Private, Redraw, Public }
+
+priv fn private_surface(popup: Popup) -> bool {
+    if popup is .Tool { tool } { return annotation(tool) || tool == .Speech || tool == .History }
+    popup is .Settings { .. } | .Context | .Prompts | .AssetPicker | .ModelPicker | .Sharing
+}
+
+priv fn visible_note_drafts(s: Editor) -> bool {
+    s.left && !s.full && s.tab == .Notes && !s.notes.drafts.is_empty()
+}
+
+priv fn capture_frame(private_before: bool, popup: Popup, drafts: bool = false) -> CaptureFrame {
+    if drafts || private_surface(popup) { return .Private }
+    if private_before { return .Redraw }
+    .Public
+}
+
+test "diagnostic capture waits for a public frame after private dialogs close" {
+    let settings = Popup.Settings { page: .Agent { tab: .Skills } }
+    assert capture_frame(false, .Prompts) is .Private
+    assert capture_frame(private_surface(.Prompts), .Closed) is .Redraw
+    assert capture_frame(false, .Context) is .Private
+    assert capture_frame(true, .Context) is .Private
+    assert capture_frame(true, settings) is .Private
+    assert capture_frame(private_surface(settings), .Closed) is .Redraw
+    assert capture_frame(private_surface(.Context), .Closed) is .Redraw
+    assert capture_frame(private_surface(.Closed), .Closed) is .Public
 }
 
 priv fn thumbnail(mut r: ui.app.Runner<ui.app.Main, Action>, mut items: Vec<ui.ImageId>,
@@ -66,9 +276,15 @@ priv fn thumbnail(mut r: ui.app.Runner<ui.app.Main, Action>, mut items: Vec<ui.I
     r.invalidate_all()
 }
 
-priv fn storage(mut s: Editor, mut doc: Document, root: str, session: str) needs { std.sys.Fs, std.sys.Random } {
+priv fn storage(mut s: Editor, mut doc: Document, mut file: Manifest, root: str, session: str) needs { std.sys.Fs, std.sys.Random } {
+    if s.worker == .Stopped && (s.storage is .Picking | .Importing | .ChoosingFolder { .. } |
+        .Transfer { .. } | .Copying { .. } | .Request { .. } | .Pending { .. }) {
+        s.storage = .Idle
+        s.status = MEDIA_STOPPED
+        return
+    }
     match s.storage {
-        .Idle => {}
+        .Idle | .ExportDialog { .. } => {}
         .Picking => {
             if write("$session/import", "pick") {
                 s.storage = .Importing
@@ -82,16 +298,14 @@ priv fn storage(mut s: Editor, mut doc: Document, root: str, session: str) needs
                 s.storage = .Idle
             }
         }
-        .Saving => {
-            s.status = save_copy(root, snapshot_document(s, doc))
-            if s.status.starts_with("Saved ") { s.saved = s.rev }
-            s.storage = .Idle
+        .Closing => {}
+        .ChoosingFolder { create } => choose_folder(mut s, create)
+        .Saving { after } => {
+            s.storage = if save_current(mut s, mut file, doc) { depart(after) } else { .Idle }
         }
-        .Exporting => {
-            if submit(s, session, "export", s.frame) {
-                s.storage = .Rendering
-                s.status = "Exporting…"
-            } else { s.status = "Worker unavailable"; s.storage = .Idle }
+        .SaveCopy => {
+            s.status = save_copy(root, snapshot_document(s, doc))
+            s.storage = .Idle
         }
         .Transfer { promote, index } => {
             let a = if promote { s.project.assets[index] } else { s.shared[index] }
@@ -110,7 +324,7 @@ priv fn storage(mut s: Editor, mut doc: Document, root: str, session: str) needs
         .Request { task, target, revision } => {
             if write("$session/transfer.json", request(s, task, target)) {
                 s.storage = .Pending { task, target, revision }
-                s.status = if task == .Extract { "Extracting audio…" } else { "Updating library…" }
+                s.status = "Updating library…"
             } else { s.status = "Worker unavailable"; s.storage = .Idle }
         }
         .Pending { task, target, revision } => {
@@ -123,56 +337,96 @@ priv fn storage(mut s: Editor, mut doc: Document, root: str, session: str) needs
                         s.status = "Project changed • kept both copies"
                         return
                     }
-                    let saved = save_copy(root, snapshot_document(s, doc))
-                    if !saved.starts_with("Saved ") {
-                        s.status = "Save failed • global asset retained"
-                        return
-                    }
-                    s.saved = s.rev
+                    if !save_current(mut s, mut file, doc) { return }
                     s.storage = .Request { task: .Delete, target, revision: s.rev }
                 }
             }
         }
-        .Rendering => {
-            if move take("$session/result") is .Some(status) {
-                s.status = move status
-                s.storage = .Idle
-            }
-        }
     }
 }
 
-priv fn next_cut(clips: Vec<clawcut.Clip>, frame: i64, stop: i64) -> i64 {
-    let at = 0i64
-    for clip in clips {
-        if clip.track != "video" { continue }
-        at += clip.frames
-        if at > frame { return at }
+// Leave space for the current frame and one incoming run in the cache.
+priv const LOOKAHEAD: i64 = FRAME_CACHE-PREVIEW_RUN-1
+
+@derive(Copy, Eq)
+priv enum ReadAhead {
+    Idle
+    Waiting { revision: i64, target: i64 }
+    Buffered { revision: i64, frame: i64 }
+}
+
+priv fn next_missing(session: str, revision: i64, frame: i64, stop: i64) -> Option<i64> needs { std.sys.Fs } {
+    let at = frame+1
+    let end = std.num.min(stop, frame+LOOKAHEAD+1)
+    while at < end {
+        if !(std.sys.Fs.exists("$session/${preview_key(revision, at)}.rgba") ?? true) { return .Some(at) }
+        at += 1
     }
-    stop
+    .None
 }
 
-priv extern service AppIdentity {
-    @target(os: "macos")
-    fn window(icon: [u8]) = "clawcut_window_identity";
+priv fn showing_frame(s: Editor, key: str) -> bool {
+    if s.popup is .Tool { tool: .Cuts } { s.joins.image_key == key } else { s.image_key == key }
 }
 
-priv fn run(session: str, capture: str, mcp: bool) -> u8 needs { std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Env, std.sys.Process, ui.WindowHost, AppIdentity } {
-    let info = std.sys.Fs.read_text("$session/input.json") ?? return 2
-    let .Some(doc) = document(info) else { return 3 }
-    let .Some(project) = project(doc) else { return 4 }
-    let root = std.sys.Env.var("CLAWCUT_PROJECT") ?? return 3
+priv fn read_ahead(s: Editor, session: str, state: ReadAhead, revision: i64, frame: i64) -> ReadAhead needs { std.sys.Fs } {
+    // Warm the start of a project while the user looks at the first frame.
+    // Scrubbing and paused auditions only request their own frame.
+    let beginning = s.playback == .Paused && frame == 0 && audition_id(s) == 0
+    if !beginning && s.playback != .Playing { return .Idle }
+    if !showing_frame(s, preview_key(revision, frame)) && !showing_frame(s, "$revision-${frame*PICTURES_PER_FRAME+1}") { return .Idle }
+    if state is .Buffered { revision: rev, frame: last } && rev == revision && frame == last { return state }
+    if state is .Waiting { revision: rev, target } && rev == revision &&
+        target > frame && target < frame+FRAME_CACHE && !(std.sys.Fs.exists("$session/${preview_key(rev, target)}.rgba") ?? false) {
+        return state
+    }
+    let stop = if s.audition is .Playing { stop: end, .. } { end } else { duration(s) }
+    if next_missing(session, revision, frame, stop) is .Some(at) && submit_frame(s, session, at, true) is .Some(target) {
+        return .Waiting { revision, target }
+    }
+    .Buffered { revision, frame }
+}
+
+priv fn run(rt: Runtime, options: Launch, state: Session, paths: Prepared, imported: bool, mut worker: std.sys.IoChild) -> Session
+    needs { std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Env, std.sys.Process, std.sys.Stdio, ui.WindowHost, atspi.Native, AppIdentity, FrameDriver } {
+    let session = rt.session
+    let home = rt.home
+    let mcp = options.connect
+    let capture = options.capture
+    let info = std.sys.Fs.read_text("$session/input.json") ?? return .Failed
+    let .Some(doc) = document(info) else { return .Failed }
+    let .Some(project) = project(doc) else { return .Failed }
+    let root = std.path.parent_in(std.path.host_flavor(), paths.manifest) ?? return .Failed
+    let file = Manifest { path: paths.manifest.clone(),
+        expected: std.sys.Fs.read_text("$session/baseline") ?? return .Failed }
     let s = Editor { project: move project, connected: mcp }
+    refresh_captions(mut s)
+    if imported { s.saved = 0 }
     restore_library(mut s, doc)
-    s.os_dark = (std.sys.Env.var("CLAWCUT_OS_DARK") ?? "") == "1"
-    s.theme = std.sys.Env.var("CLAWCUT_THEME") ?? "light"
-    s.resolution = std.sys.Env.var("CLAWCUT_RESOLUTION") ?? "4K"
-    s.scope = (std.Uuid.v4() ?? return 4).text()
-    s.direct = (std.sys.Env.var("CLAWCUT_DIRECT") ?? "") == "1"
-    s.library_enabled = std.sys.Fs.exists("$session/library") ?? false
+    let prefs = preferences(mut s, home)
+    let level = std.sys.Env.var_non_empty("CLAWCUT_LOG_LEVEL") ?? ""
+    if levels().contains(level) { s.diagnostics.override_level = level.clone() }
+    let archive = LogArchive {}
+    let raw_archive = LogArchive {}
+    log_clock(mut s.diagnostics)
+    let days = std.sys.Env.var_non_empty("CLAWCUT_LOG_RETENTION_DAYS") ?? ""
+    let retention_day = 0u64
+    record_event(mut s.diagnostics, .Opened)
+    s.scope = (std.Uuid.v4() ?? return .Failed).text()
+    s.setup = Setup { root: root.clone(), projects: projects_folder(),
+        fixed_library: !options.first.library.is_empty(), library: paths.library.clone(),
+        executable: rt.executable.clone(), session: session.clone() }
+    let web = json(resource("web.json",65536) ?? "{}")
+    s.setup.restrictions = std.json.decode<Vec<str>>(prop(web,"restrictions").encode()) ?? []
+    s.setup.terminal = login_script(rt.base, root, .ChatGPT).is_some() && login_script(rt.base, root, .Copilot).is_some()
+    s.library_enabled = !paths.library.is_empty()
     if s.library_enabled {
         s.shared = std.json.decode<Vec<clawcut.Source>>(std.sys.Fs.read_text("$session/global.json") ?? "[]") ?? []
     }
+    read_access(mut s, home, root, options.direct && state is .Start)
+    load_progress(mut s, home)
+    s.workspace.dock = read_dock(home)
+    let previous_dock = s.workspace.dock
     let r = ui.app.Runner.open<ui.app.Main, Action>()
     defer r.close()
     r.set_idle_wait_ms(16)
@@ -181,136 +435,383 @@ priv fn run(session: str, capture: str, mcp: bool) -> u8 needs { std.sys.Fs, std
     }
     shell(s, mut r.sh)
     r.reconcile_windows()
-    if !r.is_open(ui.app.MAIN) { return 5 }
-    if std.os.target() == .MacOs {
-        let icon = std.sys.Fs.read("$session/icon.png") ?? []
-        if !icon.is_empty() { AppIdentity.window(icon.view_of()) }
+    if !r.is_open(ui.app.MAIN) { return .Failed }
+    let accessibility = atspi.Reader.closed()
+    if std.os.target() == .Linux && (std.sys.Env.var_non_empty("CLAWCUT_LINUX_ACCESSIBILITY") ?? "") == "1" {
+        let native = false
+        let _ = r.with_window(ui.app.MAIN) { mut w => native = w.has_cap(ui.CAP_A11Y) }
+        if !native { accessibility = atspi.Reader.open("Clawcut") }
     }
-    let pixels = std.sys.Fs.read("$session/icons.rgba") ?? return 6
-    let names = std.json.decode<Vec<str>>(std.sys.Fs.read_text("$session/icons.json") ?? return 6) ?? return 6
-    if pixels.len() != names.len()*16384 { return 6 }
+    defer accessibility.close()
+    let items = application_items(s)
+    defer { if std.os.target() == .MacOs || std.os.target() == .Windows { AppIdentity.remove_menu() } }
+    if std.os.target() == .MacOs {
+        let icon = std.sys.Fs.read("${rt.base}/out/icon.png") ?? []
+        AppIdentity.window(icon.view_of())
+        s.os_dark = AppIdentity.system_dark() != 0
+        let labels = menu_labels(items)
+        let _ = r.with_window(ui.app.MAIN) { mut w => AppIdentity.install_menu(w.host_handle(), std.bytes.of_str(labels)) }
+    } else if std.os.target() == .Windows {
+        let _ = r.with_window(ui.app.MAIN) { mut w => windows_menu(w.host_handle(), items) }
+    }
+    let pixels = std.sys.Fs.read("${rt.base}/out/icons.rgba") ?? return .Failed
+    let names = std.json.decode<Vec<str>>(std.sys.Fs.read_text("${rt.base}/out/icons.json") ?? return .Failed) ?? return .Failed
+    if pixels.len() != names.len()*16384 { return .Failed }
     let _ = r.with_window(ui.app.MAIN) { mut w =>
         for i in 0..names.len() {
             let image = w.upload_image(pixels.view_range(i*16384, (i+1)*16384), 64, 64)
             s.icons.insert(names[i].clone(), image)
         }
     }
-    let model = std.sys.Env.var("CLAWCUT_AGENT_MODEL") ?? ""
-    let services = service_start()
-    s.services = services.is_some()
-    let previous = Sync { theme: s.theme.clone() }
-    let host = start_agent(model)
-    if host.is_some() {
-        s.model = model.clone()
-        s.panel = .Chat
-    } else if !model.is_empty() { s.status = "Could not launch the OpenClaw host" }
+    remember_project(options, state, paths.manifest)
+    let model = match state { .Switch { model, .. } => model.clone(), _ => options.model.clone() }
+    restore_model(mut s, home, model)
+    let probe = ModelProbe.Idle
+    let reader = LogReader.Idle
+    let isolation: Option<std.sys.IoChild> = .None
+    let previous = Sync {}
+    let agent = if state is .Start { agent_host(rt, root, options.model) } else { AgentRuntime.Disabled }
+    if state is .Start && !options.model.is_empty() {
+        s.status = if agent is .Unavailable { "OpenClaw unavailable. Ask to retry." } else { "Starting OpenClaw…" }
+    }
     let last = ""
     let requested = ""
-    let shown = ""
     let tick = std.time.Timer.start()
     let clock = Transport {}
-    let ahead = ""
+    let next_appearance: u64 = 0
+    let ahead = ReadAhead.Idle
     let next_request = 0u64
     let record = std.time.Timer.start()
-    while r.next(mut s, shell, draw, update) {
+    if mcp {
+        match state {
+            .Start => {
+                let command: Vec<str> = [rt.executable.clone(), "--mcp", session.clone()]
+                let _ = emit("MCP command ${std.json.encode(command)}")
+            },
+            .Switch { client, .. } => {
+                if !client.is_empty() { let _ = write("$session/answer-$client", std.json.encode(result(r#"{"status":"opened"}"#))) }
+            },
+            _ => {},
+        }
+    }
+    loop {
+        log_clock(mut s.diagnostics)
+        if !days.is_empty() && retention_day != s.diagnostics.wall_ms/86400000 {
+            retention_day = s.diagnostics.wall_ms/86400000
+            if !expire_archives(home, days, s.diagnostics.wall_ms) { s.diagnostics.archive_failed = true }
+        }
+        if s.setup.network.page is .ConfirmSite { expires, .. } && s.diagnostics.now >= expires {
+            expire_site_review(mut s)
+            r.invalidate_all()
+        }
+        let private_before = private_surface(s.popup) || visible_note_drafts(s)
+        let menu_revision = s.rev
+        if std.os.target() == .MacOs || std.os.target() == .Windows { AppIdentity.enable_menu(menu_mask(s, items)) }
+        let (runner, editor, running) = FrameDriver.step(move r, move s, home, file.path)
+        r = move runner
+        s = move editor
+        if save_progress(mut s, home) { r.invalidate_all() }
+        if !running { break }
+        accessibility.tick(mut r, mut s, screen, handle)
+        if s.worker == .Running && (worker.try_wait() ?? .Some(.Unknown)).is_some() { act(mut s, .WorkerStopped) }
+        if std.os.target() == .MacOs || std.os.target() == .Windows {
+            let tag = AppIdentity.take_menu()
+            if tag != 0 && menu_selection(s, items, tag, menu_revision) is .Some(action) {
+                let _ = r.send(mut s, ui.app.MAIN, move action, update)
+            }
+        }
+        remember_dock(home, s.workspace.dock, mut previous_dock)
+        if choosing_device_folder(s) {
+            let before = s.setup.effect
+            if folder_io(mut s, session) {
+                let _ = r.with_window(ui.app.MAIN) { mut w =>
+                    for id in s.shared_thumbs { if !id.is_none() { w.release_image(id) } }
+                }
+                s.shared_thumbs.clear()
+            }
+            if before != s.setup.effect { r.invalidate_all() }
+        }
+        if s.setup.effect is .Saving { .. } {
+            save_access(mut s, home)
+            r.invalidate_all()
+        }
+        if export_log_io(mut s, session) { r.invalidate_all() }
+        let speech_changed = sync(mut s, rt, mut previous)
+        if transcript_io(mut s, session) || speech_changed { r.invalidate_all() }
+        if text_import_io(mut s, session) { r.invalidate_all() }
+        if reports_io(mut s, doc, session) { r.invalidate_all() }
+        if report_images(mut r, mut s, session) { r.invalidate_all() }
+        if s.setup.effect is .Copying { part } && (mcp || part == .Logs) {
+            let text = match part {
+                .Config => active_guide(s).snippet,
+                .Prompt => TEST_PROMPT.clone(),
+                .Logs => copy_events(s.diagnostics, s.setup.logs.denials),
+            }
+            let copied = false
+            let _ = r.with_window(ui.app.MAIN) { mut w => copied = w.clipboard_write(text) }
+            s.setup.effect = if copied { .Copied { part } } else { .CopyFailed }
+            r.invalidate_all()
+        }
+        if !s.watch.is_empty() {
+            let _ = write("$session/watch", s.watch)
+            s.watch = ""
+        }
         if mcp {
-            if move take("$session/opened") is .Some(file) {
-                let _ = write("$session/answer-$file", std.json.encode(result(r#"{"status":"opened"}"#)))
-            }
-            if !s.watch.is_empty() {
-                let _ = write("$session/watch", s.watch)
-                s.watch = ""
-            }
-            sync(mut s, doc, session, mut previous, mut services)
             poll(mut s, mut doc, session)
-            if s.work is .Switching { break }
         } else {
             work_io(mut s, mut doc, session, "")
         }
+        if s.work is .Switching { .. } { break }
         thumbnail(mut r, mut s.thumbs, s.project.assets.len(), "$session/thumb-")
         thumbnail(mut r, mut s.shared_thumbs, s.shared.len(), "$session/thumb-g")
-        storage(mut s, mut doc, root, session)
         let now = tick.elapsed_ms()
-        if move host is .Some(child) {
-            chat_io(mut s, doc, session, mut child, now)
-            host = .Some(move child)
-        } else { host = .None }
+        repeat_seek(mut s, now)
+        scrub_feedback(mut s, now)
+        save_preferences(mut s, mut prefs, home)
+        if std.os.target() == .MacOs && s.theme == "system" && now >= next_appearance {
+            s.os_dark = AppIdentity.system_dark() != 0
+            next_appearance = now+500
+        }
+        schedule_save(mut s, now)
+        storage(mut s, mut doc, mut file, root, session)
+        if s.storage == .Closing { break }
+        if sharing_io(mut s, session, now) { r.invalidate_all() }
+        if composer_io(mut s, session, now) { r.invalidate_all() }
+        if connection_tick(mut s, rt, now) { r.invalidate_all() }
+        if s.panel == .Chat && s.models is .Unchecked { refresh_models(mut s) }
+        if s.models is .Saving { .. } {
+            save_model(mut s, home)
+            r.invalidate_all()
+        }
+        if s.models is .Checking { .. } || probe is .Reading { .. } {
+            probe = model_tick(mut s, rt, move probe, now)
+            if !(s.models is .Checking { .. }) { r.invalidate_all() }
+        }
+        web_tick(mut s, rt.session, now)
+        agent = agent_tick(mut s, rt, root, doc, move agent, now)
+        let gateway = gateway_label(agent)
+        if gateway != s.gateway_label {
+            s.gateway_label = move gateway
+            r.invalidate_all()
+        }
+        let name = if agent is .Running { phase: .Ready { sandbox }, .. } { sandbox.clone() } else { "" }
+        let check = s.diagnostics.isolation.clone()
+        reader = tail_logs(mut s.diagnostics, root, name, move reader, now)
+        let stream = if agent is .Running { phase:.Starting, .. } { LogSource.Connecting } else { reader_status(reader) }
+        if s.diagnostics.source != stream || !s.diagnostics.lines.is_empty() {
+            if s.diagnostics.source != stream { s.diagnostics.isolation = .Idle }
+            s.diagnostics.source = move stream
+            flush_sandbox(mut s.diagnostics,mut raw_archive,home)
+            if s.popup is .Settings { page: .Logs } { r.invalidate_all() }
+        }
+        isolation = isolation_tick(mut s, root, move isolation)
+        if s.diagnostics.isolation != check && s.popup is .Settings { page:.Logs } { r.invalidate_all() }
+        if sign_out_tick(mut s, agent) { r.invalidate_all() }
         // A late decode error belongs to the preview that requested it.
         // Process it before a pending advance can start the next example.
         if move take("$session/error") is .Some(error) {
-            let serial = std.num.parse_u64(error) ?? 0
-            frame_failed(mut s, serial, mut requested)
+            if (try std.json.decode<DecodeError>(error)) is .Ok(failure) {
+                decode_error(mut s, failure, mut requested)
+            }
         }
-        transport(mut s, mut clock, session, now)
+        if s.worker == .Running { transport(mut s, mut clock, session, now) }
+        else if s.playback != .Paused { act(mut s, .WorkerStopped) }
         let frame = preview_frame(s)
         let revision = preview_revision(s)
-        let key = "$revision-$frame"
-        if key != shown {
-            let file = "$session/$key.rgba"
+        let sample = preview_sample(s, clock, now)
+        let key = "$revision-$sample"
+        let drag = scrubbing(s)
+        let small = scrub_key(revision, frame)
+        let proxy = drag && !(std.sys.Fs.exists("$session/$key.rgba") ?? false) && (std.sys.Fs.exists("$session/$small.rgba") ?? false)
+        let target_key = if proxy { small.clone() } else { key.clone() }
+        let cuts = s.popup is .Tool { tool: .Cuts }
+        if !cuts && !s.joins.image.is_none() {
+            let id = s.joins.image
+            let _ = r.with_window(ui.app.MAIN) { mut w => w.release_image(id) }
+            s.joins.image = ui.ImageId.none()
+            s.joins.image_key = ""
+        }
+        if !showing_frame(s, target_key) && s.worker == .Running {
+            let file = "$session/$target_key.rgba"
             if std.sys.Fs.exists(file) ?? false {
                 let pixels = std.sys.Fs.read(file) ?? []
-                if pixels.len() == 1280*720*4 {
-                    let image = s.image
+                let width = if proxy { SCRUB_WIDTH } else { 1280u64 }
+                let height = if proxy { SCRUB_HEIGHT } else { 720u64 }
+                if pixels.len() == width*height*4 {
+                    let image = if cuts { s.joins.image } else { s.image }
                     let _ = r.with_window(ui.app.MAIN) { mut w =>
-                        image = w.replace_image(image, pixels.view_of(), 1280, 720)
+                        image = w.replace_image(image, pixels.view_of(), width, height)
                     }
-                    s.image = image
-                    shown = key.clone()
+                    if cuts {
+                        s.joins.image = image
+                        s.joins.image_key = target_key.clone()
+                    } else {
+                        s.image = image
+                        s.image_key = target_key.clone()
+                    }
                     requested = ""
                 }
+            } else if drag {
+                // A drag can precede the first paused frame and its render plan.
+                if requested.is_empty() && s.image_key.is_empty() { let _ = submit_frame(s, session, frame) }
+                if requested != small && write("$session/scrub-focus", "$frame") { requested = small.clone() }
             } else if key != requested && (s.playback != .Playing || now >= next_request) {
-                if submit(s, session, "frame", frame) {
+                if submit_frame(s, session, frame) is .Some(target) {
+                    ahead = .Waiting { revision, target }
                     requested = key.clone()
                     next_request = now+100
                 } else { frame_failed(mut s, audition_id(s), mut requested) }
             }
         }
-        // The worker decodes twelve frames at a time, stopping at each
-        // cut. Request the next run before this one runs dry. Real seeks
-        // always take priority over speculative work.
-        if key == shown && s.playback == .Playing {
-            let start = (frame/12)*12
-            let stop = duration(s)
-            if s.audition is .Playing { stop: end, .. } { stop = end }
-            let boundary = if s.audition is .Playing { mode: .Proposed, .. } {
-                next_cut(preview_cut(s).clips, frame, stop)
-            } else { next_cut(s.project.cut.clips, frame, stop) }
-            let target = std.num.min(start+12, boundary)
-            let future = "$revision-$target"
-            if target < stop && frame+8 >= target && future != ahead &&
-                !(std.sys.Fs.exists("$session/$future.rgba") ?? true) {
-                if submit(s, session, "frame", target) { ahead = move future }
-            }
-        } else if s.playback != .Playing { ahead = "" }
-        let view = "${s.theme}/${s.activity}/$key/$shown/${s.status}/${std.json.encode(s.selection)}/${s.input}/${s.playback == .Playing}/${clock.serial}"
+        if showing_frame(s, key) { ahead = read_ahead(s, session, ahead, revision, frame) }
+        let view = "${dark_appearance(s)}/${s.theme}/${s.activity}/$key/${s.image_key}/${s.joins.image_key}/${s.status}/${scrub_message(s)}/${std.json.encode(s.selection)}/${s.input}/${s.playback == .Playing}/${clock.serial}"
         if view != last {
             r.invalidate_all()
             last = move view
         }
-        if !capture.is_empty() && record.elapsed_ms() >= 90 {
-            let path = "$capture/${std.sys.Clock.now()}.png"
-            let _ = r.with_window(ui.app.MAIN) { mut w => let _ = w.screenshot(path) }
-            record = std.time.Timer.start()
+        if !capture.is_empty() {
+            match capture_frame(private_before, s.popup, visible_note_drafts(s)) {
+                .Private => {},
+                .Redraw => {
+                    r.invalidate_all()
+                    record = std.time.Timer.start()
+                },
+                .Public => {
+                    if record.elapsed_ms() >= 90 {
+                        let path = "$capture/${std.sys.Clock.now()}.png"
+                        let _ = r.with_window(ui.app.MAIN) { mut w =>
+                            if !w.has_pending_submit() { let _ = w.screenshot(path) }
+                        }
+                        record = std.time.Timer.start()
+                    }
+                },
+            }
+        }
+        if !s.diagnostics.pending.is_empty() {
+            flush_log(mut s.diagnostics, mut archive, home)
+            if s.popup is .Settings { page: .Logs } { r.invalidate_all() }
         }
         if std.sys.Fs.exists("$session/quit") ?? false { break }
     }
-    if move services is .Some(child) { let _ = child.close_exit() ?? std.sys.Exit.Unknown }
-    if move host is .Some(child) { let _ = child.close_exit() ?? std.sys.Exit.Unknown }
-    0
+    stop_reader(move reader)
+    if move isolation is .Some(child) { child.abort() }
+    flush_log(mut s.diagnostics, mut archive, home)
+    if move probe is .Reading { child, .. } { child.abort() }
+    match move agent {
+        .Disabled | .Unavailable => {},
+        .Running { child, .. } => stop_sandbox(move child),
+    }
+    if s.work is .Switching { project, client } {
+        return .Switch { project: project.clone(), client: client.clone(), model: s.model.clone() }
+    }
+    .Closed
+}
+
+// The packaged editor always drives its own frame. Only the development
+// executable can substitute a freshly built implementation between turns.
+pub service FrameDriver {
+    fn step(move r: ui.app.Runner<ui.app.Main, Action>, move s: Editor, home: str, project: str) -> (ui.app.Runner<ui.app.Main, Action>, Editor, bool)
+}
+
+pub fn next_frame(mut r: ui.app.Runner<ui.app.Main, Action>, mut s: Editor) -> bool needs { ui.WindowHost } {
+    let running = r.next(mut s, shell, draw, update)
+    let edit = s.field_selection.is_some() || s.dialogue.paste.is_some() || pending_note(s.notes).is_some() || s.notes.form.body.paste.is_some()
+    if running {
+        let index = r.find_slot(ui.app.MAIN) ?? return running
+        let slot = r.take_slot(index) ?? return running
+        if edit {
+            if s.dialogue.paste.is_some() { complete_paste(mut s, slot.session.scene.clipboard) }
+            if pending_note(s.notes).is_some() { paste_note(mut s, slot.session.scene.clipboard) }
+            if s.notes.form.body.paste.is_some() {
+                if s.popup is .Tool { tool: .Note | .Beat | .Phrases } { paste_into_note(mut s.notes.form.body, slot.session.scene.clipboard, mut s.status) }
+                else { s.notes.form.body.paste = .None }
+            }
+            select_text(mut slot.session.scene, mut s, slot.sh.host_handle())
+        }
+        let revealed = reveal_note(mut slot.session.scene, mut s)
+        let cut = reveal_join(mut slot.session.scene, mut s)
+        let reports = follow_reports(mut slot.session.scene, mut s)
+        let composer = reveal_composer(mut slot.session.scene, mut s)
+        let hint = cut_hint(slot.session.scene, s)
+        let changed = hint != s.cut_hint
+        s.cut_hint = hint
+        if follow_chat(mut slot.session.scene, mut s) || composer || revealed || cut || reports || edit || changed {
+            slot.session.scene.invalidate()
+            slot.session.dirty = true
+        }
+        r.restore_slot(index, move slot)
+    }
+    running
+}
+
+priv layer Builtin: FrameDriver needs { ui.WindowHost } {
+    fn step(move r: ui.app.Runner<ui.app.Main, Action>, move s: Editor, home: str, project: str) -> (ui.app.Runner<ui.app.Main, Action>, Editor, bool) {
+        let running = next_frame(mut r, mut s)
+        (move r, move s, running)
+    }
 }
 
 pub fn main() -> u8 {
-    provide { std.sys.Host, std.os.Libc, ui.WindowHost, PipeInput, AppIdentity } {
-        let args = std.os.args()
-        if args.contains("--mcp") { return serve(args[args.len()-1]) }
-        let session = std.sys.Env.var("CLAWCUT_SESSION") ?? ""
-        if session.is_empty() { std.sys.Stdio.eprintln("Launch with python -m backend.studio"); return 1 }
-        run(session, std.sys.Env.var("CLAWCUT_CAPTURE") ?? "", args.contains("--connect"))
+    provide { std.sys.Host, std.os.Libc, ui.WindowHost, atspi.Native, PipeInput, SiteInterfaces, AppIdentity, Builtin } { application() }
+}
+
+pub fn application(development: bool = false) -> u8 needs { std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Env, std.sys.Process,
+    std.sys.Stdio, std.sys.Net, std.sys.Dns, std.os.Libc, ui.WindowHost, atspi.Native, PipeInput, SiteInterfaces, AppIdentity, FrameDriver } {
+    let args = std.os.args()
+    if args.len() == 1 && args[0] == "--agent-host" { return agent_worker() }
+    if args.len() == 2 && args[0] == "--subscription-models" { return list_subscription(args[1]) }
+    if args.len() == 1 && args[0] == "--ollama-models" { return list_models() }
+    if args.len() == 2 && args[0] == "--ollama-check" {
+        let deadline = std.sys.Clock.now()+3_000_000_000
+        return local_model_probe(args[1], deadline)
     }
+    if args.len() == 2 && args[0] == "--mcp" { return serve(args[1]) }
+    if args.len() == 1 && args[0] == "--media-worker" { return media_worker() }
+    if args.len() == 4 && args[0] == "--scrub-audio" {
+        return play_scrub(args[1], std.num.parse_u64(args[2]) ?? return 2, std.num.parse_i64(args[3]) ?? return 2)
+    }
+    if args.len() == 2 && args[0] == "--play-audio" { return play_audio(args[1]) }
+    if args.len() == 2 && args[0] == "--inspection-task" { return inspection_task(args[1]) }
+    if args.len() == 2 && args[0] == "--speech-task" { return speech_task(args[1]) }
+    if args.len() == 1 && args[0] == "--web-document" { return web_document() }
+    if args.len() == 2 && args[0] == "--web-task" { return web_task(args[1]) }
+    if args.len() == 2 && args[0] == "--render-task" { return render_task(args[1]) }
+    if args.len() == 2 && args[0] == "--scene" { return scene_job(args[1]) }
+    if args.len() >= 3 && args[0] == "--render-input" { return render_input(args) }
+    launch(args, development)
 }
 
 priv fn screen(s: Editor, mut v: ui.View<Action>) {
     draw(ui.app.MAIN, s, mut v)
+}
+
+test "the toolbar clears native window controls and keeps the project menu below its button" {
+    let .Some(s) = example() else { assert false; return }
+    s.icons.insert("Claw", ui.ImageId { raw: 1u32 })
+    s.icons.insert("FolderOpen", ui.ImageId { raw: 2u32 })
+    let scene = ui.Scene.open<Action>(2048, 1400.0, 900.0)
+    scene.prefer(.Instant)
+    let sh = ui.FakeShell {}
+    let _ = scene.step_with(s, mut sh, ui.OutlineText {}, screen)
+    let editor = ui.Id.root().child("workspace").child("editor")
+    let toolbar = editor.child("toolbar")
+    let .Some(row) = scene.rect_of(toolbar) else { assert false; return }
+    let .Some(folder) = scene.rect_of(toolbar.child("project").child("face").child("FolderOpen")) else { assert false; return }
+    let .Some(project) = scene.rect_of(toolbar.child("project")) else { assert false; return }
+    let .Some(export) = scene.rect_of(toolbar.child("export")) else { assert false; return }
+    let .Some(workspace) = scene.rect_of(editor.child("workspace")) else { assert false; return }
+    assert row.y == titlebar_height()
+    if std.os.target() == .MacOs {
+        let .Some(title) = scene.rect_of(editor.child("titlebar")) else { assert false; return }
+        assert title.y+title.h < row.y
+    }
+    assert scene.rect_of(toolbar.child("Claw")).is_none() && project.x == 15.0 && folder.x == project.x+6.0
+    assert folder.y >= row.y && export.y >= row.y
+    assert workspace.y == row.y+64.0 && workspace.y+workspace.h == 900.0
+    click(mut scene, mut s, project.x+10.0, project.y+10.0)
+    let .Menu { target: .Project, x, y, .. } = s.popup else { assert false; return }
+    assert x == project.x
+    assert y >= project.y+project.h && y <= workspace.y
 }
 
 test "the native editor routes pointer taps to the media grid, transport and timeline" {
@@ -337,7 +838,7 @@ test "the native editor routes pointer taps to the media grid, transport and tim
 }
 
 priv fn handle(mut s: Editor, move msg: Action, move cmds: ui.Cmds<Action>) -> ui.Cmds<Action> {
-    act(mut s, move msg)
+    update(mut s, move msg, mut cmds)
     move cmds
 }
 
@@ -442,10 +943,10 @@ test "filter menu, timeline zoom and track volume respond to real control coordi
     scene.prefer(.Instant)
     let sh = ui.FakeShell {}
     let _ = scene.step_with(s, mut sh, ui.OutlineText {}, screen)
-    click(mut scene, mut s, 174.0, 138.0)
+    click(mut scene, mut s, 174.0, titlebar_height()+138.0)
     assert s.popup is .Menu { target: .MediaTypes, .. }
     let _ = scene.step_with(s, mut sh, ui.OutlineText {}, screen)
-    click(mut scene, mut s, 108.0, 278.0)
+    click(mut scene, mut s, 108.0, titlebar_height()+278.0)
     assert s.filter == "image" && s.popup is .Closed
     let _ = scene.step_with(s, mut sh, ui.OutlineText {}, screen)
     scene.input_with(mut s, .Down { x: 60.0, y: 201.0 }, screen, handle)
@@ -459,10 +960,10 @@ test "filter menu, timeline zoom and track volume respond to real control coordi
     scene.input_with(mut s, .Down { x: 863.0, y: 626.0 }, screen, handle)
     scene.input_with(mut s, .Move { x: 943.0, y: 626.0 }, screen, handle)
     scene.input_with(mut s, .Up { x: 943.0, y: 626.0 }, screen, handle)
-    assert s.zoom_quarters >= 24
+    assert zoom_quarters(s) >= 24
     let _ = scene.step_with(s, mut sh, ui.OutlineText {}, screen)
     click(mut scene, mut s, 1008.0, 626.0)
-    assert s.zoom_quarters == 4
+    assert s.timeline is .Fit
     act(mut s, .Undo)
     assert !s.project.cut.clips[0].muted
 }
@@ -508,11 +1009,11 @@ test "the thumbnail moves used media without removing clips or asking the agent"
     scene.prefer(.Instant)
     let sh = ui.FakeShell {}
     let _ = scene.step_with(s, mut sh, ui.OutlineText {}, screen)
-    click(mut scene, mut s, 28.0, 183.0)
+    click(mut scene, mut s, 28.0, titlebar_height()+183.0)
     assert s.popup is .Confirm { task: .Move, .. }
     act(mut s, .Dismiss)
     assert s.storage == .Idle && available(s, 0)
-    click(mut scene, mut s, 28.0, 183.0)
+    click(mut scene, mut s, 28.0, titlebar_height()+183.0)
     act(mut s, .Confirm)
     let .Request { task, target, revision } = s.storage else { assert false; return }
     let raw = r#"{"id":"new","kind":"video","name":"Overview","frames":120,"audio":false}"#
@@ -552,4 +1053,58 @@ test "copy and late moves leave the local project alone" {
     assert value(json(request(s, .Move, back)), "op") == "copy"
     finish_request(mut s, mut doc, .Move, back, 1, raw)
     assert s.retired.is_empty() && s.tab == .Assets
+}
+
+test "the toolbar opens the project menu from the folder, project name and chevron" {
+    for pos in 0..3 {
+        let .Some(s) = example() else { assert false; return }
+        s.project.name = "Untitled"
+        s.icons.insert("FolderOpen", ui.ImageId { raw: 2u32 })
+        s.icons.insert("ChevronDown", ui.ImageId { raw: 3u32 })
+        let scene = ui.Scene.open<Action>(4096, 1120.0, 720.0)
+        scene.prefer(.Instant)
+        let sh = ui.FakeShell {}
+        let _ = scene.step_with(s, mut sh, ui.OutlineText {}, screen)
+        let toolbar = ui.Id.root().child("workspace").child("editor").child("toolbar")
+        let .Some(folder) = scene.rect_of(toolbar.child("project").child("face").child("FolderOpen")) else { assert false; return }
+        let .Some(arrow) = scene.rect_of(toolbar.child("project").child("face").child("ChevronDown")) else { assert false; return }
+        let x = if pos == 0 { folder.x+folder.w/2.0 } else if pos == 1 { (folder.x+folder.w+arrow.x)/2.0 } else { arrow.x+arrow.w/2.0 }
+        click(mut scene, mut s, x, folder.y+folder.h/2.0)
+        assert s.popup is .Menu { target: .Project, .. }
+    }
+}
+
+test "the toolbar keeps long project names clear of settings and returns keyboard focus on dismissal" {
+    let .Some(s) = example() else { assert false; return }
+    s.project.name = "Résumé — 動画 — a project with a very long and descriptive name that exceeds the toolbar width"
+    s.theme = "dark"
+    for name in ["Claw", "FolderOpen", "ChevronDown", "Settings"] { s.icons.insert(name.clone(), ui.ImageId { raw: 2u32 }) }
+    let scene = ui.Scene.open<Action>(4096, 1120.0, 720.0)
+    scene.prefer(.Instant)
+    let sh = ui.FakeShell {}
+    let toolbar = ui.Id.root().child("workspace").child("editor").child("toolbar")
+    let trigger = toolbar.child("project").child("hit")
+    let settings = toolbar.child("settings").child("hit")
+    let _ = scene.step_with(s, mut sh, ui.OutlineText {}, screen)
+    let .Some(r) = scene.rect_of(trigger) else { assert false; return }
+    let .Some(gear) = scene.rect_of(settings) else { assert false; return }
+    let .Some(export) = scene.rect_of(toolbar.child("export")) else { assert false; return }
+    assert r.w <= 1120.0*0.32+1.0 && r.x+r.w <= gear.x && export.x+export.w <= 1120.0
+    click(mut scene, mut s, r.x+2.0, r.y+2.0)
+    for key in [ui.KeyIn.Space, ui.KeyIn.Enter] {
+        assert s.popup is .Menu { target: .Project, .. }
+        let _ = scene.step_with(s, mut sh, ui.OutlineText {}, screen)
+        scene.input_with(mut s, .Key { key: .Escape }, screen, handle)
+        let _ = scene.step_with(s, mut sh, ui.OutlineText {}, screen)
+        assert s.popup is .Closed && scene.focused() == trigger
+        scene.input_with(mut s, .Key { key }, screen, handle)
+    }
+    assert s.popup is .Menu { target: .Project, .. } && s.playback == .Paused
+    let _ = scene.step_with(s, mut sh, ui.OutlineText {}, screen)
+    scene.input_with(mut s, .Key { key: .Down }, screen, handle)
+    assert s.popup is .Menu { target: .Project, focus: 1, .. }
+    scene.input_with(mut s, .Key { key: .Escape }, screen, handle)
+    let _ = scene.step_with(s, mut sh, ui.OutlineText {}, screen)
+    click(mut scene, mut s, gear.x+gear.w/2.0, gear.y+gear.h/2.0)
+    assert s.popup is .Settings { page: .Global } && s.rev == 1 && s.past.is_empty()
 }

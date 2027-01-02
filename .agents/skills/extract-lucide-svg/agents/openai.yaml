@@ -1,0 +1,4 @@
+interface:
+  display_name: "Extract Lucide SVGs"
+  short_description: "Extract Lucide SVGs for Clawcut development"
+  default_prompt: "Use $extract-lucide-svg to export Cpu and FolderLock for the Clawcut editor."

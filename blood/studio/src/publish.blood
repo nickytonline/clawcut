@@ -1,0 +1,323 @@
+namespace studio
+
+priv fn three(n: i64) -> str { if n < 100 { "0${two(n)}" } else { "$n" } }
+
+priv fn caption_time(ms: i64, vtt: bool) -> str {
+    let sep = if vtt { "." } else { "," }
+    "${two(ms/3600000)}:${two(ms/60000%60)}:${two(ms/1000%60)}$sep${three(ms%1000)}"
+}
+
+priv fn sidecar(cues: Vec<clawcut.Cue>, fmt: str) -> str {
+    let vtt = fmt == "vtt"
+    let text = if vtt { "WEBVTT\n\n" } else { "" }
+    for i in 0..cues.len() {
+        let cue = cues[i]
+        if fmt == "txt" { text.push("${cue.text}\n"); continue }
+        if !vtt { text.push("${i+1}\n") }
+        text.push("${caption_time(cue.start, vtt)} --> ${caption_time(cue.end, vtt)}\n")
+        let width = 0u64
+        for word in std.text.split_whitespace(cue.text) {
+            let n = std.text.char_count(word)
+            if width > 0 && width+1+n > 42 { text.push("\n"); width = 0 }
+            if width > 0 { text.push(" "); width += 1 }
+            if vtt { text.push(word.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")) }
+            else { text.push(word) }
+            width += n
+        }
+        text.push("\n\n")
+    }
+    move text
+}
+
+priv fn speech_ms(item: std.json.Value, key: str) -> i64 {
+    let n = prop(item, key).as_f64() ?? return 0
+    if !n.is_finite() || n < 0.0 || n > 10800000.0 { return 0 }
+    (n*1000.0).round().to_i64()
+}
+
+priv fn group_captions(mut cues: Vec<clawcut.Cue>, words: Vec<TimedWord>) {
+    let cue = clawcut.Cue { start: 0, end: 0, text: "" }
+    for word in words {
+        if cue.end > cue.start && (word.end-cue.start > 6000 || word.start-cue.end > 1000 ||
+            std.text.char_count(cue.text)+std.text.char_count(word.text) > 80) {
+            cues.push(move cue)
+            cue = clawcut.Cue { start: 0, end: 0, text: "" }
+        }
+        if cue.text.is_empty() { cue.start = word.start }
+        cue.end = word.end
+        cue.text.push(word.text)
+    }
+    if !cue.text.is_empty() { cues.push(move cue) }
+}
+
+// Reproject source timestamps against this export's edit, including trims.
+// As in Electron, use the final mix if speech overlaps, music is audible,
+// or coverage is missing. A replaced recording invalidates its timings.
+priv fn export_speech(index: Speech, plan: clawcut.Timeline) -> Option<Vec<clawcut.Cue>> needs { std.sys.Fs } {
+    let clips = Vec.new<clawcut.Clip>()
+    for view in plan.clips {
+        if !(view.audio ?? false) || view.clip.start >= plan.duration { continue }
+        if view.clip.track == "music" { return .None }
+        let c = view.clip.clone()
+        c.frames = std.num.min(c.frames, plan.duration-c.start)
+        clips.push(move c)
+    }
+    let progress = coverage(index, clips)
+    let total = prop(progress, "total").as_i64() ?? 0
+    if total == 0 || prop(progress, "done").as_i64() != .Some(total) { return .None }
+    let groups = Vec.new<Vec<TimedWord>>()
+    for c in clips {
+        for src in index.sources {
+            if src.id != (c.asset ?? "") { continue }
+            if src.failed || src.stamp.is_empty() || recording_stamp(src.path) != src.stamp { return .None }
+            break
+        }
+        let words = Vec.new<TimedWord>()
+        for word in words_for(index, c) {
+            words.push(TimedWord { start: word.start, end: word.end, text: word.text.clone() })
+        }
+        if !words.is_empty() { groups.push(move words) }
+    }
+    groups.sort_by_key { group => group[0].start }
+    let cues = Vec.new<clawcut.Cue>()
+    let end = 0i64
+    for group in groups {
+        if group[0].start < end { return .None }
+        end = group[group.len()-1].end
+        group_captions(mut cues, group)
+    }
+    if cues.is_empty() { .None } else { .Some(move cues) }
+}
+
+priv fn spoken_cues(segments: std.json.Value) -> Vec<clawcut.Cue> {
+    let cues = Vec.new<clawcut.Cue>()
+    let .List { items } = segments else { return [] }
+    for i in 0..items.len() {
+        let seg = items[i]
+        let words = std.json.decode<Vec<std.json.Value>>(prop(seg, "words").encode()) ?? []
+        if words.is_empty() {
+            cues.push(clawcut.Cue { start: speech_ms(seg, "start"), end: speech_ms(seg, "end"), text: value(seg, "text") })
+            continue
+        }
+        let timed = Vec.new<TimedWord>()
+        for word in words {
+            timed.push(TimedWord { start: speech_ms(word, "start"), end: speech_ms(word, "end"), text: value(word, "word") })
+        }
+        group_captions(mut cues, timed)
+    }
+    move cues
+}
+
+priv enum CaptionInput { Imported, Cached { cues: Vec<clawcut.Cue> }, Mix { model: str } }
+
+priv fn caption_files(doc: Document, frames: i64, formats: Vec<str>, ready: str, move input: CaptionInput, temp: str, stop: str) -> bool
+    needs { std.sys.Process, std.sys.Fs } {
+    let raw = Vec.new<clawcut.Cue>()
+    if input is .Imported {
+        raw = imported_cues(doc.cut.markers, frames)
+        for cue in mut raw {
+            cue.start = (cue.start*1000+15)/30
+            cue.end = (cue.end*1000+15)/30
+        }
+    } else if input is .Mix { model } {
+        raw = spoken_cues(recognize("$ready/video.mp4", model, temp, stop) ?? return false)
+    } else if move input is .Cached { cues } { raw = move cues }
+    let valid = Vec.new<clawcut.Cue>()
+    let previous = 0i64
+    for cue in mut raw {
+        cue.start = std.num.max(previous, cue.start)
+        cue.end = std.num.min((frames*1000+15)/30, cue.end)
+        cue.text = std.text.join(std.text.split_whitespace(cue.text), " ")
+        if cue.start >= cue.end || cue.text.is_empty() { continue }
+        valid.push(cue.clone())
+        previous = cue.end
+    }
+    if valid.is_empty() { return false }
+    for fmt in formats { if !write("$ready/video.$fmt", sidecar(valid, fmt)) { return false } }
+    true
+}
+
+priv fn movie_name(name: str) -> str {
+    let clean = ""
+    for c in name.chars() {
+        if c < 128 && !(c >= 48 && c <= 57 || c >= 65 && c <= 90 || c >= 97 && c <= 122 || c == 95 || c == 32 || c == 46 || c == 45) {
+            clean.push("_")
+        } else { std.text.push_char(mut clean, c) }
+    }
+    let title = prefix_chars(clean.trim(), 180)
+    if title.is_empty() || title == "." || title == ".." { "Clawcut.mp4" } else { "$title.mp4" }
+}
+
+priv fn movie_target(b: Broker, chosen: str) -> Option<str> needs { std.sys.Fs, std.sys.Process, std.sys.Env } {
+    let name = movie_name(b.doc.name)
+    let path = if chosen.is_empty() { ask_panel(b.session, "save", name) ?? return .None } else { local_name(chosen) }
+    if path.is_empty() { return .Some("") }
+    if !absolute(path) { return .None }
+    if (try std.sys.Fs.lstat(path)) is .Ok(info) {
+        if info.kind == .Dir { path = native_path(path, name) }
+        else if info.kind != .File { return .None }
+    }
+    let parent = std.path.parent_in(std.path.host_flavor(), path) ?? return .None
+    if suffix(path) != "mp4" || (std.sys.Fs.resolve(parent) ?? "") != parent ||
+        (std.sys.Fs.lstat(parent) ?? return .None).kind != .Dir { return .None }
+    .Some(move path)
+}
+
+priv fn verify_movie(path: str, size: Canvas, plan: clawcut.Timeline, stop: str) -> Option<Vec<str>>
+    needs { std.sys.Process, std.sys.Fs, std.sys.Clock } {
+    let data = probe_data(path, "", CONTAINERS)
+    let meta = probe_info(data, false) ?? return .None
+    let stream = prop(data, "streams").at(0) ?? return .None
+    let frames = size.frames*size.fps/30
+    if meta.width != size.w || meta.height != size.h || meta.frames != size.frames || !meta.audio ||
+        value(stream, "nb_frames") != "$frames" || value(stream, "avg_frame_rate") != "${size.fps}/1" { return .None }
+    let colors = value(stream, "color_space") == "bt709" && value(stream, "color_transfer") == "bt709" &&
+        value(stream, "color_primaries") == "bt709"
+    let checks: Vec<str> = ["$frames frames at ${size.fps} fps · ${size.w} × ${size.h}",
+        if colors { "BT.709" } else { "Review color metadata" }]
+    let levels = movie_levels(path, stop) ?? return .None
+    movie_checks(mut checks, levels, size, plan)
+    .Some(move checks)
+}
+
+priv fn cleanup_tree(path: str) needs { std.sys.Fs } {
+    std.sys.Fs.remove_tree(path) catch { std.sys.IoError { .. } => {} }
+}
+
+priv fn publish_version(root: str, ready: str, mut report: std.json.Value) -> Option<str> needs { std.sys.Fs } {
+    let n = 1i64
+    loop {
+        let version = "v${three(n)}"
+        let dest = native_path(native_path(root, "exports"), version)
+        n += 1
+        if (try std.sys.Fs.lstat(dest)).is_ok() { continue }
+        put(mut report, "version", string(version))
+        if !write("$ready/report.json", report.encode()) { return .None }
+        if (try std.sys.Fs.rename(ready, dest)).is_ok() { return .Some(move version) }
+        if !(std.sys.Fs.exists(dest) ?? false) { return .None }
+    }
+}
+
+priv fn cancel_movie(temp: str) -> Option<str> needs { std.sys.Fs } {
+    std.sys.Fs.remove_tree(temp) catch { std.sys.IoError { .. } => return .None }
+    .Some(r#"{"status":"cancelled"}"#)
+}
+
+priv fn export_media(b: Broker, raw: str, settings: std.json.Value, stop: str) -> Option<str>
+    needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Random, std.sys.Clock, std.os.Libc, PipeInput } {
+    let cancel = r#"{"status":"cancelled"}"#
+    if export_stopped(stop) { return .Some(cancel) }
+    let options = std.json.decode<RenderOptions>(settings.encode()) ?? return .None
+    let job = std.json.decode<Job>(raw) ?? return .None
+    let doc = b.doc.clone()
+    doc.cut = job.cut.clone()
+    doc.assets.clear()
+    let assets = job.assets ?? return .None
+    for asset in assets {
+        for item in b.doc.assets {
+            if value(item, "id") != asset.id { continue }
+            let copy = item.clone()
+            if asset.name is .Some(name) { put(mut copy, "name", string(name)) }
+            doc.assets.push(move copy)
+            break
+        }
+    }
+    let p = project(doc) ?? return .None
+    let plan = clawcut.compile(doc.cut.clips, p.assets)
+    let size = canvas(options, doc.cut.portrait, plan.duration) ?? return .None
+    let dest = movie_target(b, options.path) ?? return .None
+    if export_stopped(stop) || dest.is_empty() { return .Some(cancel) }
+    let outputs: Vec<str> = [dest.clone()]
+    for fmt in options.formats { outputs.push(std.path.with_extension_in(std.path.host_flavor(), dest, fmt) ?? return .None) }
+    let existing = Map.new<str,std.sys.Stat>()
+    for file in outputs {
+        if (try std.sys.Fs.lstat(file)) is .Ok(info) {
+            if info.kind != .File { return .None }
+            existing.insert(file.clone(), info)
+        }
+    }
+    if existing.len() > 0 && (ask_panel(b.session, "confirm", "Replace these files?\n${std.text.join(outputs, "\n")}") ?? "") != "yes" {
+        return .Some(cancel)
+    }
+    let upscale = preflight(b, plan, mut size, stop)
+    if export_stopped(stop) { return .Some(cancel) }
+    if (upscale ?? return .None) &&
+        (ask_panel(b.session, "confirm", "Some media is smaller than the output resolution. Export with upscaling?") ?? "") != "yes" {
+        return .Some(cancel)
+    }
+    let input = CaptionInput.Imported
+    if !options.formats.is_empty() && options.source == "audio" {
+        input = match move export_speech(b.speech, plan) {
+            .Some(cues) => .Cached { cues: move cues },
+            .None => .Mix { model: whisper_model() ?? return .None },
+        }
+    }
+    let exports = native_path(b.root, "exports")
+    if !subdir(exports) { return .None }
+    let temp = native_path(exports, ".render-${(std.Uuid.v4() ?? return .None).text()}")
+    if !private_dir(temp) { return .None }
+    defer cleanup_tree(temp)
+    let ready = native_path(temp, "version")
+    let movie = native_path(ready, "video.mp4")
+    if !private_dir(ready) { return .None }
+    let rendered = render_movie(b, plan, size, temp, movie, stop)
+    if export_stopped(stop) { return cancel_movie(temp) }
+    if !rendered { return .None }
+    let verified = verify_movie(movie, size, plan, stop)
+    if export_stopped(stop) { return cancel_movie(temp) }
+    let checks = move verified ?? return .None
+    let beats = Vec.new<i64>()
+    for marker in doc.cut.markers {
+        if marker.kind != "beat" { continue }
+        if marker.at >= plan.duration { checks.push("Beat beyond end of video"); continue }
+        let cmd = ffmpeg()
+        add_args(mut cmd, ["-ss", "${marker.at.to_f64()/30.0}", "-i", movie.clone(), "-frames:v", "1", "$ready/beat-${beats.len()}.jpg"])
+        if !run_encoder(cmd, stop) {
+            if export_stopped(stop) { return cancel_movie(temp) }
+            return .None
+        }
+        beats.push(marker.at)
+    }
+    let report = json("{}")
+    put(mut report, "project", json(std.json.encode(doc)))
+    put(mut report, "checks", json(std.json.encode(checks)))
+    put(mut report, "beats", json(std.json.encode(beats)))
+    put(mut report, "created", string(std.time.format_rfc3339(std.sys.Clock.wall())))
+    let failed = false
+    if !options.formats.is_empty() {
+        if caption_files(doc, plan.duration, options.formats, ready, move input, temp, stop) {
+            put(mut report, "sidecars", json("{\"formats\":${std.json.encode(options.formats)},\"source\":${std.json.encode(options.source)}}"))
+        } else {
+            failed = true
+            put(mut report, "captionError", string("No caption files produced"))
+            for fmt in options.formats { discard("$ready/video.$fmt") }
+            options.formats.clear()
+        }
+    }
+    // A stop before publication discards the entire stage. After this
+    // point finish publication and return its real outcome, even on quit.
+    if export_stopped(stop) { return cancel_movie(temp) }
+    let version = publish_version(b.root, ready, mut report) ?? return .None
+    for i in 0..options.formats.len()+1 {
+        let file = outputs[i]
+        let source = "$exports/$version/video.${suffix(file)}"
+        let mode = if existing.lookup(file) is .Some(old) {
+            if (std.sys.Fs.lstat(file) ?? return .None) != old { return .None }
+            std.sys.CopyOverwrite.Replace
+        } else { std.sys.CopyOverwrite.FailIfExists }
+        let _ = std.sys.Fs.copy_file_with(source, file, std.sys.CopyOptions { overwrite: mode }) ?? return .None
+    }
+    let result = json("{\"status\":\"exported\",\"version\":\"$version\",\"captionError\":$failed,\"remembered\":${options.rememberResolution}}")
+    put(mut result, "filename", string(leaf_name(dest)))
+    put(mut result, "resolution", string(options.resolution))
+    put(mut result, "fps", std.json.Value.from_i64(options.fps))
+    put(mut result, "formats", json(std.json.encode(options.formats)))
+    .Some(result.encode())
+}
+
+test "media sidecars retain milliseconds and escape only WebVTT" {
+    let cues: Vec<clawcut.Cue> = [clawcut.Cue { start: 33, end: 60001, text: "A & B <3" }]
+    assert sidecar(cues, "vtt") == "WEBVTT\n\n00:00:00.033 --> 00:01:00.001\nA &amp; B &lt;3\n\n"
+    assert sidecar(cues, "srt") == "1\n00:00:00,033 --> 00:01:00,001\nA & B <3\n\n"
+    assert sidecar(cues, "txt") == "A & B <3\n"
+}

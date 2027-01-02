@@ -1,0 +1,52 @@
+namespace studio
+
+// Each installed profile has its own preference. Watcher profiles are fresh
+// on every launch, so share just the last manifest within the checkout's out/
+// directory. Never reuse the installed editor's device grants in development.
+priv fn recent_file(home: str, development: bool) -> Option<str> needs { std.sys.Fs } {
+    if !development { return .Some(native_path(home, "last-project")) }
+    let flavor = std.path.host_flavor()
+    let profile = std.path.parent_in(flavor, home) ?? return .None
+    let out = std.path.parent_in(flavor, profile) ?? return .None
+    if leaf_name(home) != "settings" || !leaf_name(profile).starts_with("blood-dev-") || leaf_name(out) != "out" {
+        return .None
+    }
+    let dir = native_path(out, "blood-recent")
+    if !(std.sys.Fs.exists(dir) ?? false) { let _ = private_dir(dir) }
+    if (std.sys.Fs.lstat(dir) ?? return .None).kind != .Dir { return .None }
+    .Some(native_path(dir, "last-project"))
+}
+
+// Accept a canonical folder from Electron or a specific Blood manifest.
+// The ordinary media worker still validates the whole project before use.
+priv fn recent_manifest(path: str) -> Option<str> needs { std.sys.Fs, std.sys.Env } {
+    if !absolute(path) || !std.path.OsPath.from_str(path).is_absolute() || path.len() > 32768 { return .None }
+    if (std.sys.Fs.resolve(path) ?? return .None) != path { return .None }
+    let file = project_file(path, false, true) ?? return .None
+    if !regular(file) || (std.sys.Fs.resolve(file) ?? return .None) != file { return .None }
+    .Some(move file)
+}
+
+priv fn first_session(mut options: Launch, home: str, development: bool, bare: bool) -> Session
+    needs { std.sys.Fs, std.sys.Env } {
+    options.history = recent_file(home, development) ?? return .Start
+    // The watcher supplies --new only for its generated blank fallback.
+    let profile = std.path.parent_in(std.path.host_flavor(), home) ?? ""
+    options.starter = development && options.first.create && options.first.project == native_path(profile, "Untitled")
+    if !bare && !options.starter { return .Start }
+    if options.connect || options.direct || !options.model.is_empty() || !options.capture.is_empty() ||
+        !options.first.imports.is_empty() { return .Start }
+    let saved = bounded_file(options.history, 32768) ?? if development { "" } else { value(desktop_settings(), "lastProject") }
+    let file = recent_manifest(saved) ?? return .Start
+    .Restore { project: move file }
+}
+
+priv fn remember_project(options: Launch, state: Session, manifest: str) needs { std.sys.Fs, std.sys.Stdio } {
+    if options.history.is_empty() { return }
+    // An unavailable drive should not be forgotten just because the watcher
+    // opened an empty project. A later explicit Open or New still replaces it.
+    if options.starter && state is .Start && (std.sys.Fs.exists(options.history) ?? false) { return }
+    if !write(options.history, manifest) {
+        std.sys.Stdio.eprintln("Could not remember the last project.")
+    }
+}

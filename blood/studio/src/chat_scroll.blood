@@ -1,0 +1,67 @@
+namespace studio
+
+// Sending, switching conversations and Latest request a jump. Following
+// tracks the last measured bottom so a larger answer isn't mistaken for a
+// scroll up. Reading leaves the viewport alone until the reader returns.
+pub enum ChatScroll { Jump, Following { bottom: f32 }, Reading }
+
+// The confirmation row may be below the fold when it first appears. Wait
+// for its layout, reveal it once, then leave the wheel under user control.
+pub enum ComposerReveal { Free, Cancel, Draft }
+
+priv fn reveal_composer(mut scene: ui.Scene<Action>, mut s: Editor) -> bool {
+    if s.dialogue.reveal is .Free { return false }
+    let confirming = s.dialogue.reveal is .Cancel
+    if s.panel != .Chat || !s.right || s.full || !(s.popup is .Closed) ||
+        s.dialogue.page != .Conversation || confirming != (s.disclosure is .Confirming { .. }) {
+        s.dialogue.reveal = .Free
+        return false
+    }
+    let dock = s.workspace.dock
+    let list = agent_id(dock).child("composer")
+    let cancel = list.child("box").child("actions").child("cancel").child("hit")
+    if scene.rect_of(list.child("box").child("destination")).is_some() != confirming { return false }
+    let target = if confirming { cancel } else { question_id(dock) }
+    // Tab or a click may have already moved focus in this input batch.
+    // Only recover a missed focus request when the target was clipped.
+    if !scene.focused().is_none() && scene.focused() != target {
+        s.dialogue.reveal = .Free
+        return false
+    }
+    let .Some(view) = scene.rect_of(list) else { return false }
+    let .Some(r) = scene.rect_of(target) else { return false }
+    let delta = if confirming { r.y+r.h+10.0-view.y-view.h } else { -scene.scroll_of(list) }
+    if (if confirming { delta > 0.5 } else { delta < -0.5 }) && scene.scroll_range_of(list) is .Some(range) &&
+        scene.eph.scroll_by(list, delta, range.most, scene.now_ns) { return true }
+    s.dialogue.reveal = .Free
+    if scene.focused() == target { return false }
+    scene.input_with(mut s, .Focus { id: target }, screen, handle)
+    true
+}
+
+priv fn chat_details_id(dock: Dock = .Right) -> ui.Id {
+    agent_id(dock).child("details")
+}
+
+priv fn follow_chat(mut scene: ui.Scene<Action>, mut s: Editor) -> bool {
+    if s.panel != .Chat || !s.right || s.full || s.dialogue.page != .Conversation ||
+        s.dialogue.turns.is_empty() && !(s.disclosure is .Confirming { .. }) { return false }
+    let id = chat_details_id(s.workspace.dock)
+    let .Some(range) = scene.scroll_range_of(id) else { return false }
+    let top = scene.scroll_of(id)
+    let reading = s.dialogue.scroll is .Reading
+    let previous = match s.dialogue.scroll {
+        .Jump => 0.0,
+        .Following { bottom } => std.num.min(bottom, range.most),
+        .Reading => range.most,
+    }
+    if previous-top > 32.0 {
+        s.dialogue.scroll = .Reading
+        return !reading
+    }
+    s.dialogue.scroll = .Following { bottom: range.most }
+    if top < range.most && (range.most != previous || reading) {
+        if scene.eph.scroll_by(id, range.most, range.most, scene.now_ns) { return true }
+    }
+    reading
+}

@@ -1,0 +1,95 @@
+namespace studio
+
+priv fn trim_review_sample() -> Option<Editor> {
+    let doc = trim_sample() ?? return .None
+    let p = project(doc) ?? return .None
+    let s = Editor { project: move p, connected: true, frame: 117 }
+    let result = submit_tool(mut s, "propose_edits", r#"{"revision":1,"edits":[{"op":"trim","id":"video-a","offset":60,"frames":90}]}"#)
+    if result.error || !result.text.contains("pending_review") { return .None }
+    .Some(move s)
+}
+
+test "local trim preview uses the pending picture and linked sound without moving the original playhead" {
+    let .Some(s) = trim_review_sample() else { assert false; return }
+    let snapshot = state(s)
+    act(mut s, .TrimReview { event: .Pause })
+    assert s.audition is .Idle
+    act(mut s, .TrimReview { event: .Preview })
+    assert preview_revision(s) != s.rev && s.playback == .Paused && preview_frame(s) == 0
+    assert preview_cut(s).clips[0].offset == 60 && preview_cut(s).clips[1].frames == 90
+    assert state(s) == snapshot && s.frame == 117 && s.past.is_empty()
+    act(mut s, .TrimReview { event: .Original })
+    assert preview_frame(s) == 117 && preview_revision(s) == s.rev && preview_cut(s).clips[1].offset == 30
+    act(mut s, .TrimReview { event: .Play })
+    assert s.audition is .Playing { mode: .Proposed, frame: 0, stop: 90, .. }
+    let cues = audio_cues(s)
+    assert cues.len() == 3 && cues[0].index == 1 && cues[0].offset == 60 && cues[0].frames == 90
+    assert cues[1].offset == 0 && cues[2].offset == 0
+    let id = audition_id(s)
+    act(mut s, .TrimReview { event: .Play })
+    assert audition_id(s) == id
+    s.audition = .Playing { mode: .Proposed, serial: id, frame: 42, stop: 90 }
+    act(mut s, .TrimReview { event: .Pause })
+    assert s.playback == .Paused && audio_cues(s).is_empty() && preview_frame(s) == 42
+    let requested = ""
+    frame_failed(mut s, id, mut requested)
+    assert s.audition is .TrimFrame { frame: 42, .. }
+    act(mut s, .TrimReview { event: .Play })
+    assert audio_cues(s)[0].offset == 102 && audio_cues(s)[0].frames == 48
+    finish_pause(mut s, 0, 0)
+    assert s.audition is .Idle && s.frame == 117 && s.playback == .Paused && state(s) == snapshot
+}
+
+test "local trim preview recovers from failure, retires on a decision and ignores stale or mixed proposals" {
+    let .Some(s) = trim_review_sample() else { assert false; return }
+    act(mut s, .TrimReview { event: .Preview })
+    let requested = ""
+    let serial = audition_id(s)
+    frame_failed(mut s, serial, mut requested)
+    assert s.audition is .Failed { .. } && preview_revision(s) == s.rev
+    act(mut s, .TrimReview { event: .Play })
+    assert audition_id(s) != serial && s.playback == .Playing
+    act(mut s, .Decide { approve: false })
+    assert s.audition is .Idle && s.playback == .Paused && s.rev == 1 && s.frame == 117
+    act(mut s, .TrimReview { event: .Play })
+    assert s.audition is .Idle
+    let mixed = submit_tool(mut s, "propose_edits", r#"{"revision":1,"edits":[{"op":"trim","id":"video-a","offset":60,"frames":90},{"op":"portrait","portrait":true}]}"#)
+    assert !mixed.error
+    act(mut s, .TrimReview { event: .Preview })
+    assert s.audition is .Idle && s.review is .Pending { preview: .None, .. }
+    let .Some(second) = trim_review_sample() else { assert false; return }
+    act(mut second, .TrimReview { event: .Preview })
+    act(mut second, .Decide { approve: true })
+    assert second.rev == 2 && second.audition is .Idle && second.project.cut.clips[0].offset == 60
+    act(mut second, .Undo)
+    assert second.project.cut.clips[0].offset == 30
+    let .Some(stale) = trim_review_sample() else { assert false; return }
+    stale.rev += 1
+    act(mut stale, .TrimReview { event: .Play })
+    assert stale.audition is .Idle
+}
+
+test "local trim keeps keyboard focus on preview and decisions" {
+    let .Some(s) = trim_review_sample() else { assert false; return }
+    let scene = ui.Scene.open<Action>(4096, 1120.0, 720.0)
+    let sh = ui.FakeShell {}
+    scene.prefer(.Instant)
+    let _ = scene.step_with(s, mut sh, ui.OutlineText {}, screen)
+    let paper = ui.Id.root().child("workspace").child("review").child("paper")
+    let buttons = paper.child("trim").child("compare").child("clip").child("buttons")
+    scene.input_with(mut s, .Key { key: .Tab }, screen, handle)
+    let _ = scene.step_with(s, mut sh, ui.OutlineText {}, screen)
+    assert scene.focused() == buttons.child("toggle").child("hit")
+    scene.input_with(mut s, .Key { key: .Enter }, screen, handle)
+    assert s.audition is .TrimFrame { .. }
+    for next in [buttons.child("play"), paper.child("actions").child("decline"), paper.child("actions").child("apply"), buttons.child("toggle")] {
+        scene.input_with(mut s, .Key { key: .Tab }, screen, handle)
+        let _ = scene.step_with(s, mut sh, ui.OutlineText {}, screen)
+        assert scene.focused() == next.child("hit")
+    }
+    scene.input_with(mut s, .Key { key: .Tab, mods: ui.Mods { shift: true } }, screen, handle)
+    let _ = scene.step_with(s, mut sh, ui.OutlineText {}, screen)
+    assert scene.focused() == paper.child("actions").child("apply").child("hit")
+    scene.input_with(mut s, .Key { key: .Escape }, screen, handle)
+    assert s.audition is .Idle && s.review is .Idle && s.rev == 1
+}

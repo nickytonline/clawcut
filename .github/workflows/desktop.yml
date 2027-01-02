@@ -34,7 +34,7 @@ jobs:
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update
-          sudo apt-get install -y apparmor dbus-daemon ffmpeg xvfb xauth libgtk-3-0t64 libnss3 libasound2t64
+          sudo apt-get install -y apparmor dbus-daemon ffmpeg xvfb xauth libgtk-3-dev libjson-c-dev pkg-config libnss3 libasound2t64
       - name: Allow Chromium's user namespace sandbox for these two executables
         if: runner.os == 'Linux'
         run: |
@@ -49,7 +49,7 @@ jobs:
           EOF
       - name: Install FFmpeg on macOS
         if: runner.os == 'macOS'
-        run: command -v ffmpeg || brew install ffmpeg
+        run: test -x "$(brew --prefix)/opt/ffmpeg/bin/ffplay" || brew install ffmpeg
       - &windows-setup
         name: Set up in PowerShell
         if: runner.os == 'Windows'
@@ -64,6 +64,7 @@ jobs:
         run: ./setup --install-only
       - run: go -C cmd/clawcut-mcp test ${{ runner.os == 'macOS' && '-race' || '' }} ./...
       - run: npm run build
+        id: build
       # On Windows, the rebuild job below runs this and the MCP check.
       - name: Check repeat build
         if: runner.os != 'Windows'
@@ -91,6 +92,110 @@ jobs:
         run: |
           test -n "${{ steps.upload.outputs.artifact-id }}"
           echo "[Download ${{ steps.archive.outputs.name }}](${{ steps.upload.outputs.artifact-url }})" >> "$GITHUB_STEP_SUMMARY"
+
+      # Reuse the model and workers from npm run build. Keep the Blood checks
+      # independent of failures in the Electron smoke tests and archive steps.
+      - name: Install the Blood window renderer on Ubuntu
+        if: ${{ !cancelled() && steps.build.outcome == 'success' && runner.os == 'Linux' }}
+        id: renderer
+        run: |
+          # Blood otherwise compiles headless stubs. Mesa provides software Vulkan.
+          sudo apt-get install -y clang-19 lld-19 libwayland-dev libxcb1-dev libxkbcommon-dev \
+            libfreetype-dev libharfbuzz-dev libfontconfig-dev fonts-dejavu-core mesa-vulkan-drivers \
+            at-spi2-core gir1.2-atspi-2.0 python3-gi xdotool
+          archive="$RUNNER_TEMP/wgpu.zip"
+          curl -fsSL --retry 3 https://github.com/gfx-rs/wgpu-native/releases/download/v29.0.1.1/wgpu-linux-x86_64-release.zip -o "$archive"
+          echo "95a4d90c071005a98d03eab348beaa6b07e16eb00d1dcdb9f8348f75eb97ec5a  $archive" | sha256sum -c -
+          sudo unzip -oq "$archive" 'include/webgpu/*.h' lib/libwgpu_native.so -d /usr/local
+          echo "BLOOD_CC=clang-19" >> "$GITHUB_ENV"
+      - name: Build the native Blood window
+        id: studio
+        if: ${{ !cancelled() && steps.build.outcome == 'success' && (runner.os != 'Linux' || steps.renderer.outcome == 'success') }}
+        working-directory: blood
+        run: blood --frozen build studio.main --release --opt s -o ../out/${{ runner.os == 'macOS' && 'Clawcut' || runner.os == 'Windows' && 'clawcut-native.exe' || 'clawcut-native' }}
+      - name: Exercise native File and View menu dispatch
+        if: ${{ !cancelled() && steps.studio.outcome == 'success' && runner.os == 'macOS' }}
+        run: |
+          clang -fobjc-arc -Wall -Wextra -Werror -framework AppKit tests/studio-menu.m -o "$RUNNER_TEMP/studio-menu"
+          "$RUNNER_TEMP/studio-menu"
+      - name: Exercise Win32 menu dispatch and cleanup
+        if: ${{ !cancelled() && steps.studio.outcome == 'success' && runner.os == 'Windows' }}
+        timeout-minutes: 2
+        run: |
+          $test = Join-Path $env:RUNNER_TEMP studio-menu.exe
+          clang -std=c17 -Wall -Wextra -Werror tests/studio-menu-win.c -o $test -lcomctl32 -luser32
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          & $test
+      - name: Archive and relocate the Windows or Linux Blood editor
+        id: portable
+        if: ${{ !cancelled() && steps.studio.outcome == 'success' && runner.os != 'macOS' }}
+        run: node tests/archive-blood.mjs
+      - name: Check the packaged AT-SPI bridge with an independent Blood app
+        if: ${{ !cancelled() && steps.portable.outcome == 'success' && runner.os == 'Linux' }}
+        timeout-minutes: 3
+        working-directory: blood
+        env:
+          APP: ${{ steps.portable.outputs.root }}
+          G_DEBUG: fatal-criticals
+        run: |
+          cp "$APP/out/libblood-atspi.so" "$RUNNER_TEMP/"
+          blood --frozen build reader_example.main -o "$RUNNER_TEMP/example"
+          dbus-run-session -- xvfb-run -a /usr/bin/python3 pkg/atspi/tests/example.py "$RUNNER_TEMP/example"
+          gcc -Wall -Wextra -Wshadow -Werror -fsanitize=address,undefined -fno-omit-frame-pointer \
+            pkg/atspi/tests/lifetime.c -o "$RUNNER_TEMP/lifetime" $(pkg-config --cflags --libs atk atk-bridge-2.0)
+          dbus-run-session -- "$RUNNER_TEMP/lifetime"
+      - name: Verify the Blood executable's isolated stdio contract
+        id: studio-contract
+        if: ${{ !cancelled() && steps.studio.outcome == 'success' && (runner.os == 'macOS' || steps.portable.outcome == 'success') }}
+        env:
+          CLAWCUT_BLOOD_ROOT: ${{ steps.portable.outputs.root }}
+        run: node --test tests/studio-contract.mjs
+      - name: Exercise File and Escape in the relocated Windows editor
+        if: ${{ !cancelled() && steps.portable.outcome == 'success' && runner.os == 'Windows' }}
+        timeout-minutes: 3
+        env:
+          CLAWCUT_BLOOD_ROOT: ${{ steps.portable.outputs.root }}
+          BLOOD_UI_FORCE_WARP: "1"
+        run: |
+          $probe = Join-Path $env:RUNNER_TEMP studio-menu-probe.exe
+          clang -std=c17 -Wall -Wextra -Werror tests/studio-menu-probe.c -o $probe -luser32
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          node desktop/python.mjs -m tests.studio_smoke --menu-probe $probe
+      - name: Package and verify the installed Blood development app
+        id: blood-dmg
+        if: ${{ !cancelled() && steps.studio-contract.outcome == 'success' && runner.os == 'macOS' && runner.arch == 'ARM64' }}
+        run: |
+          node desktop/package-blood.mjs --reuse-window
+          node tests/blood-dmg.mjs
+          (cd release && shasum -a 256 -c Clawcut-Blood-arm64.dmg.sha256)
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: ${{ !cancelled() && steps.blood-dmg.outcome == 'success' }}
+        with:
+          name: Clawcut-Blood-arm64
+          path: |
+            release/Clawcut-Blood-arm64.dmg
+            release/Clawcut-Blood-arm64.dmg.sha256
+          compression-level: 0
+          if-no-files-found: error
+          retention-days: 90
+      - name: Exercise the Blood window with live stdio clients
+        id: blood-window
+        if: ${{ !cancelled() && steps.portable.outcome == 'success' && runner.os == 'Linux' }}
+        timeout-minutes: 5
+        env:
+          CLAWCUT_BLOOD_ROOT: ${{ steps.portable.outputs.root }}
+          SDL_AUDIODRIVER: dummy
+        run: dbus-run-session -- xvfb-run -a -s "-screen 0 1600x1000x24" node desktop/python.mjs -m tests.studio_smoke
+
+      - name: Upload the verified portable Blood editor
+        if: ${{ !cancelled() && steps.portable.outcome == 'success' && steps.studio-contract.outcome == 'success' && (runner.os == 'Windows' || steps.blood-window.outcome == 'success') }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ${{ steps.portable.outputs.name }}
+          path: artifacts/${{ steps.portable.outputs.name }}/
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 90
 
   rebuild:
     name: rebuild and MCP (windows-latest)

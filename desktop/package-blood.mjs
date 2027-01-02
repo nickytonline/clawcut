@@ -1,0 +1,95 @@
+// Development image only. The Electron package and archive have separate inputs and outputs.
+import { execFileSync } from "node:child_process";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import manifest from "../package.json" with { type: "json" };
+import { stageBlood } from "./package-blood-files.mjs";
+import { audit, bundleMedia } from "./blood-macos/macho.mjs";
+
+if (process.platform !== "darwin" || process.arch !== "arm64") {
+  throw Error("Build the Blood development DMG on an Apple Silicon Mac.");
+}
+const name = "Clawcut Blood";
+const output = path.resolve("release/Clawcut-Blood-arm64.dmg");
+const scratch = fs.mkdtempSync(path.join(os.tmpdir(), "blood-build-"));
+const image = path.join(scratch, "image");
+const app = path.join(image, `${name}.app`);
+const contents = path.join(app, "Contents");
+const resources = path.join(contents, "Resources");
+const launcher = path.join(contents, "MacOS", name);
+
+function sign(file) {
+  execFileSync("codesign", ["--force", "--sign", "-", file], { stdio: "pipe" });
+}
+
+function signBundle() {
+  fs.mkdirSync(path.dirname(launcher), { recursive: true });
+  execFileSync("clang", [
+    "-arch",
+    "arm64",
+    "-mmacosx-version-min=15.0",
+    "-framework",
+    "Foundation",
+    "desktop/blood-macos/launcher.m",
+    "-o",
+    launcher,
+  ]);
+  fs.copyFileSync("desktop/icons/icon.icns", path.join(resources, "Claw.icns"));
+  const code = audit(app);
+  // Target the machine that actually runs the installed smoke checks. Some
+  // Homebrew codecs specify a later minor release than the host running them.
+  const minimum = execFileSync("sw_vers", ["-productVersion"], { encoding: "utf8" }).trim();
+  const { version } = manifest;
+  const plist = path.join(contents, "Info.plist");
+  fs.writeFileSync(
+    plist,
+    JSON.stringify({
+      CFBundleExecutable: name,
+      CFBundleIdentifier: "com.clawcut.blood",
+      CFBundleName: "Clawcut",
+      CFBundleDisplayName: "Clawcut",
+      CFBundleIconFile: "Claw.icns",
+      CFBundlePackageType: "APPL",
+      CFBundleShortVersionString: version,
+      CFBundleVersion: version,
+      LSMinimumSystemVersion: minimum,
+      NSHighResolutionCapable: true,
+    }),
+  );
+  execFileSync("plutil", ["-convert", "xml1", plist]);
+  for (const file of code) {
+    if (file !== launcher) {
+      sign(file);
+    }
+  }
+  sign(app);
+  execFileSync("codesign", ["--verify", "--deep", "--strict", app]);
+  process.stdout.write(`Signed ${code.length} Mach-O files on macOS ${minimum}.\n`);
+}
+
+try {
+  if (!process.argv.includes("--reuse-window")) {
+    execFileSync(
+      "blood",
+      ["--frozen", "build", "studio.main", "--release", "--opt", "s", "-o", "../out/Clawcut"],
+      {
+        cwd: "blood",
+        stdio: "inherit",
+      },
+    );
+  }
+  stageBlood(resources);
+  bundleMedia(resources);
+  signBundle();
+  fs.symlinkSync("/Applications", path.join(image, "Applications"));
+  fs.mkdirSync(path.dirname(output), { recursive: true });
+  fs.rmSync(output + ".sha256", { force: true });
+  execFileSync(
+    "hdiutil",
+    ["create", "-ov", "-format", "UDZO", "-volname", name, "-srcfolder", image, output],
+    { stdio: "inherit" },
+  );
+} finally {
+  fs.rmSync(scratch, { recursive: true, force: true });
+}

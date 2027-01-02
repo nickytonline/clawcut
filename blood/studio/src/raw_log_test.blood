@@ -1,0 +1,291 @@
+namespace studio
+
+priv const LOG_DENIAL: str = "[1798000001.120] [sandbox] [OCSF  ] [ocsf] NET:OPEN [LOW] DENIED /usr/local/bin/node(42) -> example.com:443 [reason:policy_dns_no_valid_address]"
+
+test "OpenShell logs offer the manual isolation check in the Project view" {
+    let .Some(s) = example() else { assert false; return }
+    act(mut s,.Setup { event:.Logs })
+    let scene = ui.Scene.open<Action>(4096,1120.0,720.0)
+    scene.prefer(.Instant)
+    let sh = ui.FakeShell {}
+    let _ = scene.step_with(s,mut sh,ui.OutlineText {},screen)
+    let paper = ui.Id.root().child("workspace").child("setup").child("paper")
+    let button = paper.child("isolation").child("check")
+    assert scene.rect_of(button).is_some() && scene.rect_of(button.child("hit")).is_none()
+    act(mut s,log_event(.Check))
+    assert s.diagnostics.isolation == .Idle
+    s.diagnostics.source = .Live { sandbox:"clawcut-123456789ab" }
+    setup_click(mut scene,mut s,button.child("hit"))
+    assert s.diagnostics.isolation is .Requested { sandbox:"clawcut-123456789ab", request:.None }
+    let _ = scene.step_with(s,mut sh,ui.OutlineText {},screen)
+    assert scene.rect_of(button.child("hit")).is_none()
+    scene.input_with(mut s,.Key { key:.Escape },screen,handle)
+    assert s.popup is .Closed && s.diagnostics.isolation == .Idle && s.past.is_empty()
+}
+
+test "OpenShell logs require the current sandbox, target, time and reason to confirm isolation" {
+    let .Some(s) = example() else { assert false; return }
+    act(mut s,.Setup { event:.Logs })
+    let name = "clawcut-123456789ab"
+    let host = "clawcut-check-abcdef123456.invalid"
+    let decision = LOG_DENIAL.replace("example.com",host)
+    s.diagnostics.source = .Live { sandbox:name.clone() }
+    s.diagnostics.isolation = .Waiting { sandbox:name.clone(), host:host.clone(), started:1798000001000, expires:8000, request:.None }
+    act(mut s,log_event(.Check))
+    assert s.diagnostics.isolation is .Waiting { .. }
+    for bad in [LOG_DENIAL,decision.replace(host,"$host.other"),decision.replace(":443 ",":444 "),
+        decision.replace("NET:OPEN","FS:OPEN"),decision.replace("policy_dns_no_valid_address","unknown"),
+        decision.replace("1798000001","1798000000"),decision.replace("1798000001","1798000010")] {
+        sandbox_line(mut s.diagnostics,bad)
+        assert s.diagnostics.isolation is .Waiting { .. }
+    }
+    sandbox_line(mut s.diagnostics,decision,.None,false)
+    sandbox_line(mut s.diagnostics,decision,.Some(2))
+    s.diagnostics.source = .Live { sandbox:"clawcut-123456789ac" }
+    sandbox_line(mut s.diagnostics,decision)
+    assert s.diagnostics.isolation is .Waiting { .. }
+    s.diagnostics.source = .Live { sandbox:name.clone() }
+    s.diagnostics.now = 8000
+    sandbox_line(mut s.diagnostics,decision)
+    provide { std.sys.Host } {
+        let child = isolation_tick(mut s,"",.None)
+        assert child.is_none()
+        if move child is .Some(c) { c.abort() }
+    }
+    assert s.diagnostics.isolation == .Inconclusive
+    act(mut s,log_event(.Check))
+    assert s.diagnostics.isolation is .Requested { .. }
+    s.diagnostics.isolation = .Waiting { sandbox:name,host:host.clone(),started:1798000001000,expires:16000,request:.None }
+    sandbox_line(mut s.diagnostics,decision)
+    assert s.diagnostics.isolation is .Confirmed { request:.None } && !copy_events(s.diagnostics).contains(host)
+}
+
+test "OpenShell logs have a separate view and private export in Project logs" {
+    let .Some(s) = example() else { assert false; return }
+    record_event(mut s.diagnostics,.Opened)
+    s.worker = .Running
+    act(mut s,.Setup { event: .Logs })
+    let scene = ui.Scene.open<Action>(4096,1120.0,720.0)
+    scene.prefer(.Instant)
+    let sh = ui.FakeShell {}
+    let _ = scene.step_with(s,mut sh,ui.OutlineText {},screen)
+    let paper = ui.Id.root().child("workspace").child("setup").child("paper")
+    assert scene.rect_of(paper.child("actions").child("copy").child("hit")).is_some()
+    assert scene.rect_of(paper.child("tabs").child("sandbox").child("hit")).is_some()
+    assert scene.rect_of(paper.child("actions").child("export").child("hit")).is_some()
+    assert capture_frame(false,s.popup) is .Private
+    setup_click(mut scene,mut s,paper.child("tabs").child("sandbox").child("hit"))
+    assert s.setup.logs.tab == .OpenShell
+    act(mut s,.Setup { event:.Copy { part:.Logs } })
+    act(mut s,log_event(.Export { kind:.Events }))
+    assert s.setup.effect is .Idle && s.setup.logs.task is .Idle
+    sandbox_line(mut s.diagnostics,"private raw")
+    setup_click(mut scene,mut s,paper.child("actions").child("private").child("hit"))
+    assert s.setup.logs.task is .Confirm { kind:.Raw, text:"private raw\n" }
+    act(mut s,.Setup { event:.ClearLogs })
+    assert s.diagnostics.sandbox.len() == 1
+    scene.input_with(mut s,.Key { key:.Escape },screen,handle)
+    assert s.popup is .Settings { page:.Logs } && s.setup.logs.task is .Idle
+    setup_click(mut scene,mut s,paper.child("actions").child("clear").child("hit"))
+    let _ = scene.step_with(s,mut sh,ui.OutlineText {},screen)
+    assert scene.focused() == paper.child("decision").child("cancel").child("hit")
+    scene.input_with(mut s,.Key { key:.Escape },screen,handle)
+    assert s.diagnostics.sandbox.len() == 1 && s.setup.logs.task is .Idle
+    setup_click(mut scene,mut s,paper.child("actions").child("clear").child("hit"))
+    sandbox_line(mut s.diagnostics,"newer")
+    setup_click(mut scene,mut s,paper.child("decision").child("confirm").child("hit"))
+    assert s.diagnostics.sandbox.len() == 1 && s.diagnostics.sandbox[0].line == "newer"
+    assert s.diagnostics.entries.len() == 1 && s.diagnostics.lines.len() == 2
+    assert s.past.is_empty() && s.rev == 1
+}
+
+test "OpenShell logs show a verified web denial with its prompt and keep raw text private" {
+    let .Some(s) = web_fixture("Read $WEB_SAMPLE") else { assert false; return }
+    let id = s.dialogue.turns[0].id
+    let denial = web_denial(LOG_DENIAL,"example.com",1798000000.0,true)
+    assert !denial.is_empty() && value(json(denial),"denial") == LOG_DENIAL
+    assert !web_denial(LOG_DENIAL,"example.com",1798000000.0).contains("NET:OPEN")
+    for invalid in ["$LOG_DENIAL trailing", "stderr: $LOG_DENIAL", LOG_DENIAL.replace(" [reason:", " bad [reason:"),
+        LOG_DENIAL.replace(" [reason:", " [reason:unknown] [reason:"),
+        "[1798000001.120] [sandbox] [OCSF] [ocsf] NET:OPEN [LOW] DENIED /usr/local/bin/node(foo) -> example.com:443 [reason:policy_dns_no_valid_address]"] {
+        assert web_denial(invalid,"example.com",1798000000.0,true).is_empty()
+    }
+    web_reply(mut s,"stale",denial)
+    assert s.diagnostics.sandbox.is_empty()
+    web_fixture_reply(mut s,denial)
+    assert s.chat is .Idle && s.diagnostics.sandbox.len() == 1 && s.diagnostics.entries.len() == 3
+    let row = s.diagnostics.entries[1]
+    assert row.entry.event == "policy.denied" && row.entry.request == .Some(id) && row.detail == "Read $WEB_SAMPLE"
+    let panel = LogPanel { denials:true }
+    let public = export_snapshot(s.diagnostics,panel,.Events)
+    assert public.contains("policy.denied") && !public.contains("request.started") && !public.contains("example.com")
+    let private = export_snapshot(s.diagnostics,panel,.Conversation)
+    assert private.contains("Read $WEB_SAMPLE") && !private.contains("NET:OPEN") && !state(s).contains("NET:OPEN")
+    sandbox_line(mut s.diagnostics,LOG_DENIAL)
+    assert s.diagnostics.entries[3].entry.request.is_none() && s.diagnostics.entries[3].detail.is_empty()
+    act(mut s,.Setup {event:.Logs})
+    act(mut s,.Setup {event:.ClearLogs})
+    act(mut s,log_event(.ClearThrough {id:s.diagnostics.serial}))
+    assert s.diagnostics.sandbox.len() == 2 && s.dialogue.turns.len() == 1
+    sandbox_line(mut s.diagnostics,LOG_DENIAL,.Some(id))
+    assert s.diagnostics.entries[0].detail.is_empty()
+}
+
+test "OpenShell logs reject client errors, unrelated targets and cancelled or stale web replies" {
+    let denial = web_denial(LOG_DENIAL,"example.com",1798000000.0,true)
+    for mode in ["cancel","expired","other","unverified"] {
+        let .Some(s) = web_fixture(if mode == "other" { "Read https://example.org/news" } else { "Read $WEB_SAMPLE" })
+            else { assert false; return }
+        let .Web {turn} = s.chat else { assert false; return }
+        let next = turn.clone()
+        next.phase = .Fetching { job:"job",since:1 }
+        s.chat = .Web {turn:move next}
+        if mode == "cancel" { act(mut s,.CancelQuestion) }
+        if mode == "expired" { s.rev += 1 }
+        web_reply(mut s,"job",if mode == "unverified" { web_error(LOG_DENIAL) } else { denial })
+        assert s.diagnostics.sandbox.is_empty() && copy_events(s.diagnostics,true).is_empty()
+    }
+}
+
+test "OpenShell logs freeze the private export and guard keyboard confirmation in both themes" {
+    for theme in ["light","dark"] {
+        let .Some(s) = example() else { assert false; return }
+        s.worker = .Running
+        s.theme = theme.clone()
+        s.question.set("keep this draft")
+        record_event(mut s.diagnostics,.Requested,.Some(1),.None,"synthetic prompt")
+        sandbox_line(mut s.diagnostics,LOG_DENIAL,.Some(1))
+        act(mut s,.Setup {event:.Logs})
+        let scene = ui.Scene.open<Action>(4096,520.0,570.0)
+        scene.prefer(.Instant)
+        let sh = ui.FakeShell {}
+        let paper = ui.Id.root().child("workspace").child("setup").child("paper")
+        let actions = paper.child("actions")
+        setup_click(mut scene,mut s,paper.child("tabs").child("filter").child("hit"))
+        assert s.setup.logs.denials
+        let events = paper.child("events")
+        setup_click(mut scene,mut s,events.child("event-2").child("detail").child("hit"))
+        assert s.setup.logs.expanded == .Some(2)
+        scene.invalidate()
+        let _ = scene.step_with(s,mut sh,ui.OutlineText {},screen)
+        assert scene.rect_of(events.child("detail-2")).is_some()
+        let button = actions.child("private").child("hit")
+        let .Some(clear) = scene.rect_of(actions.child("clear").child("hit")) else { assert false; return }
+        assert clear.x+clear.w <= 508.0
+        for _ in 0..60 {
+            if scene.focused() == button { break }
+            scene.input_with(mut s,.Key { key:.Tab },screen,handle)
+        }
+        assert scene.focused() == button
+        scene.input_with(mut s,.Key {key:.Enter},screen,handle)
+        assert s.setup.logs.task is .Confirm { kind:.Conversation,.. }
+        scene.invalidate()
+        let _ = scene.step_with(s,mut sh,ui.OutlineText {},screen)
+        record_event(mut s.diagnostics,.Denied,.Some(2),.None,"late private text")
+        if theme == "light" {
+            setup_click(mut scene,mut s,paper.child("decision").child("cancel").child("hit"))
+            act(mut s,log_event(.Confirm))
+            assert s.setup.logs.task is .Idle
+        } else {
+            setup_click(mut scene,mut s,paper.child("decision").child("confirm").child("hit"))
+            let .Choose {text,..} = s.setup.logs.task else { assert false; return }
+            assert text.contains("synthetic prompt") && !text.contains("late private text") && !text.contains("request.started")
+        }
+        assert s.question.value == "keep this draft" && s.playback == .Paused && s.past.is_empty()
+    }
+}
+
+test "OpenShell logs preserve an unterminated final row without certifying it as a denial" {
+    let log = Diagnostics {}
+    let bytes = std.bytes.Bytes.new()
+    bytes.push_str(LOG_DENIAL)
+    assert drain_lines(mut log,mut bytes,true)
+    assert log.sandbox.len() == 1 && log.sandbox[0].line == LOG_DENIAL
+    assert !log.sandbox[0].denied && log.entries.is_empty()
+}
+
+test "OpenShell logs bound split lines, keep structured archives separate and expire only owned files" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("clawcut-retention") ?? { assert false; return }
+        defer tmp.close_quiet()
+        let home = std.sys.Fs.resolve(tmp.path()) ?? { assert false; return }
+        let log = Diagnostics {now:456,wall_ms:1798000001000}
+        let raw = LogArchive {}
+        let meta = LogArchive {}
+        record_event(mut log,.Requested,.Some(5),.None,"private prompt")
+        let bytes = std.bytes.Bytes.new()
+        bytes.push_str("first\n$LOG_DENIAL")
+        assert drain_lines(mut log,mut bytes,false) && log.sandbox.len() == 1
+        bytes.push_str("\r\nlast")
+        assert drain_lines(mut log,mut bytes,true) && log.sandbox.len() == 3
+        assert log.sandbox[1].denied && log.sandbox[2].line == "last"
+        flush_sandbox(mut log,mut raw,home)
+        flush_log(mut log,mut meta,home)
+        assert !log.archive_failed && !log.raw_failed
+        assert (std.sys.Fs.read_text(raw.file) ?? "") == "first\n$LOG_DENIAL\nlast\n"
+        let public = std.sys.Fs.read_text(meta.file) ?? ""
+        assert public.contains("policy.denied") && public.contains("1798000001000") &&
+            !public.contains("example.com") && !public.contains("private prompt")
+        let dir = native_path(home,"logs")
+        let keep = native_path(dir,"blood-1798000001000-backup.jsonl")
+        assert write(keep,"mine")
+        let now = std.sys.Clock.wall().ns.to_u64()/1000000
+        for days in ["", "0","-1","1.0"," 1","010","10000"] {
+            assert expire_archives(home,days,now+172800000)
+        }
+        assert expire_archives(home,"1",now)
+        assert (std.sys.Fs.exists(raw.file) ?? false) && (std.sys.Fs.exists(meta.file) ?? false)
+        assert expire_archives(home,"1",now+172800000)
+        assert !(std.sys.Fs.exists(raw.file) ?? true) && !(std.sys.Fs.exists(meta.file) ?? true)
+        assert (std.sys.Fs.read_text(keep) ?? "") == "mine"
+        log.level = "silent"
+        for i in 0..202 { sandbox_line(mut log,"line $i") }
+        assert log.sandbox.len() == 200 && log.sandbox[0].line == "line 2" && log.pending.is_empty()
+        let large = std.bytes.Bytes.new()
+        for _ in 0..4097 { large.push_str("0123456789abcdef") }
+        large.push_str("\n$LOG_DENIAL\n")
+        assert !drain_lines(mut log,mut large,false) && log.sandbox[199].line == "line 201"
+    }
+}
+
+test "OpenShell logs picker ignores late answers and creates a new file only after confirmation" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("clawcut-export") ?? { assert false; return }
+        defer tmp.close_quiet()
+        let dir = std.sys.Fs.resolve(tmp.path()) ?? { assert false; return }
+        let .Some(s) = example() else { assert false; return }
+        s.worker = .Running
+        record_event(mut s.diagnostics,.Requested,.Some(1),.None,"secret")
+        act(mut s,.Setup {event:.Logs})
+        act(mut s,log_event(.Export {kind:.Conversation}))
+        assert !export_log_io(mut s,dir)
+        act(mut s,log_event(.Confirm))
+        assert export_log_io(mut s,dir)
+        let .Some(old) = take("$dir/log-folder") else { assert false; return }
+        assert write("$dir/log-folder-$old","") && export_log_io(mut s,dir)
+        assert s.setup.logs.task is .Idle
+        act(mut s,log_event(.Export {kind:.Events}))
+        assert export_log_io(mut s,dir)
+        let .Some(id) = take("$dir/log-folder") else { assert false; return }
+        assert old != id && write("$dir/log-folder-$old",dir) && !export_log_io(mut s,dir)
+        assert write("$dir/log-folder-$id",dir) && export_log_io(mut s,dir)
+        let .Saved {path} = s.setup.logs.task else { assert false; return }
+        assert write_log_export(dir,.Events,"other",id).is_none()
+        assert (std.sys.Fs.read_text(path) ?? "") == copy_events(s.diagnostics)
+        act(mut s,log_event(.Export {kind:.Raw}))
+        assert !export_log_io(mut s,dir)
+        act(mut s,log_event(.Export {kind:.Conversation}))
+        act(mut s,log_event(.Confirm))
+        assert export_log_io(mut s,dir)
+        let .Some(stale) = take("$dir/log-folder") else { assert false; return }
+        s.diagnostics.now += 301000
+        assert export_log_io(mut s,dir) && s.setup.logs.task is .Failed
+        assert write("$dir/log-folder-$stale",dir) && !export_log_io(mut s,dir)
+        assert !(std.sys.Fs.exists(native_path(dir,"Clawcut-private-$stale.jsonl")) ?? true)
+        act(mut s,log_event(.Export {kind:.Conversation}))
+        act(mut s,log_event(.Confirm))
+        s.worker = .Stopped
+        assert export_log_io(mut s,dir) && s.setup.logs.task is .Failed
+        assert take("$dir/log-folder").is_none()
+    }
+}

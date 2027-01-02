@@ -1,0 +1,56 @@
+namespace studio
+
+// Play all starts at the first example and enables automatic advance.
+// Only natural completion can arm Between. Pause or disabling automatic
+// advance while waiting keeps the final frame. A new example, an edit,
+// dismissal or a worker error replaces the audition and its deadline.
+@derive(Copy, Eq)
+pub enum JoinSequence { Manual, Automatic }
+
+priv fn stable_join(s: Editor) -> bool {
+    s.joins.sequence == .Manual || !(s.audition is .Playing { .. } | .Between { .. })
+}
+
+priv fn finish_join(mut s: Editor, mode: Comparison, serial: u64, frame: i64, now: u64, monitor: u64) {
+    s.audition = .FinishedCut { mode, serial, frame }
+    // With footage is a comparison. Always wait for the reviewer there.
+    if s.joins.sequence != .Automatic || mode == .Proposed { return }
+    let joins = boundaries(s)
+    let i = current_join(s, joins)
+    if i+1 < joins.len() && (s.joins.current ?? "") == joins[i].key {
+        s.audition = .Between { mode, serial, frame, until: now+700, monitor }
+    }
+}
+
+priv fn cancel_advance(mut s: Editor) {
+    if s.audition is .Between { mode, serial, frame, .. } {
+        s.audition = .FinishedCut { mode, serial, frame }
+    }
+}
+
+priv fn advance_join(mut s: Editor) {
+    if !(s.audition is .Between { .. }) { return }
+    cancel_advance(mut s)
+    if s.joins.sequence != .Automatic { return }
+    let joins = boundaries(s)
+    let i = current_join(s, joins)
+    if i+1 < joins.len() && (s.joins.current ?? "") == joins[i].key {
+        play_join(mut s, joins[i+1], .Original, .None)
+    }
+}
+
+priv fn sequence_row(mut v: ui.View<Action>, s: Editor, b: Boundary, width: f32) {
+    v.row("sequence", ui.Box { h: fixed(32.0), gap: 10.0, align: .Center }) { mut v =>
+        let title = name(s.project, s.project.cut.clips[b.index])
+        let shown = fit_label(mut v, title, face(13.0, 1), width-356.0)
+        label(mut v, s, shown, 13.0, 1, DIM)
+        v.describe_label(title)
+        v.rect("space", ui.Box { w: .Fill })
+        v.col("option", ui.Box { w: fixed(182.0) }) { mut v =>
+            let action = Action.JoinReview { revision: s.rev, key: b.key.clone(), event: .Auto }
+            check_box(mut v, s, "auto", "Play next automatically", move action, s.joins.sequence == .Automatic, true)
+        }
+        button(mut v, s, "Play all from start", "Play all from start", "ListVideo", for_join(s, b, .PlayAll),
+            144.0, 32.0, "Play all from start", CONTROL, OUTLINE, 14.0)
+    }
+}

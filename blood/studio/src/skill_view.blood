@@ -1,0 +1,83 @@
+namespace studio
+
+priv fn skill_event(move event: SkillAction) -> Action { .Setup { event: .Skills { event: move event } } }
+
+priv fn skill_switch(mut v: ui.View<Action>, s: Editor, key: str, caption: str, title: str, active: bool, move event: SkillAction) {
+    let style = v.style(ui.Style { font: face(12.0, 1), color: ink(s, TEXT), radius: 6.0,
+        bg: ink(s, if active { SELECTED } else { WHITE }), border_w: 1.0,
+        border: ink(s, if active { OUTLINE } else { LINE }), hover_border: ink(s, OUTLINE), pressed_bg: ink(s, CONTROL) })
+    v.button_box(key, if active { "✓  $caption" } else { caption.clone() }, fixed(155.0), fixed(30.0), style, skill_event(move event))
+    v.describe_label(title)
+    v.describe_switch(active)
+}
+
+priv fn skill_row(mut v: ui.View<Action>, s: Editor, item: std.json.Value, expanded: str) {
+    let name = value(item, "name")
+    let builtin = skill_flag(item, "builtIn")
+    let approved = skill_flag(item, "approved")
+    let open = expanded == name
+    let recipe = prop(item, "recipe")
+    v.col(name, ui.Box { gap: 6.0 }) { mut v =>
+        line(mut v, s, "line")
+        v.row("head", ui.Box { gap: 8.0, align: .Center }) { mut v =>
+            v.stack("summary", ui.Box { w: .Fill, h: fixed(32.0) }) { mut v =>
+                let prefix = if open { "−" } else { "+" }
+                v.row("name", ui.Box { h: .Fill, align: .Center }) { mut v =>
+                    label(mut v, s, "$prefix  /$name", 14.0, 2)
+                }
+                hit(mut v, if open { "Collapse /$name" } else { "Review /$name" }, skill_event(.Expand { name: name.clone() }))
+            }
+            if !approved { label(mut v, s, "Review before use", 12.0, 2, DIM) }
+            else if skill_flag(item, "manualOnly") { label(mut v, s, if recipe.is_object() { "Local recipe · manual" } else { "Manual only" }, 12.0, 1, DIM) }
+            else {
+                skill_switch(mut v, s, "automatic", "Use automatically", "Use /$name automatically",
+                    skill_flag(item, "automatic"), .Automatic { name: name.clone() })
+            }
+            if builtin { label(mut v, s, "Built-in", 12.0, 1, DIM) }
+            else { button(mut v, s, "remove", "Move /$name to Trash", "", skill_event(.Remove { name: name.clone() }), 74.0, 30.0, "Remove", WHITE, LINE) }
+        }
+        v.text_box("description", value(item, "description"), .Fill, .Hug, v.style(ui.Style { font: face(13.0, 0), color: ink(s, DIM) }))
+        if open {
+            let text = value(item, "instructions")
+            if prop(item, "compatibility").is_str() { text.push("\n\n${value(item, "compatibility")}") }
+            if recipe.is_object() { text.push("\n\n${prop(recipe, "steps").encode()}") }
+            v.col("detail", ui.Box { pad: ui.Insets.all(10.0), style: paint(mut v, s, TRACK, 6.0) }) { mut v =>
+                v.text_box("instructions", text, .Fill, .Hug, v.style(ui.Style { font: face(13.0, 0), color: ink(s, TEXT) }))
+            }
+            if !approved {
+                button(mut v, s, "approve", "Enable /$name on this computer", "", skill_event(.Approve { name: name.clone() }),
+                    193.0, 32.0, "Enable on this computer", CONTROL, LINE)
+            } else if !builtin {
+                v.row("access", ui.Box { gap: 10.0, align: .Center }) { mut v =>
+                    skill_switch(mut v, s, "shared", "Share over MCP", "Share /$name over MCP", skill_flag(item, "shared"),
+                        .Share { name: name.clone() })
+                    v.text_box("notice", "Local clients can send these instructions and settings to their model. Supporting files stay private.",
+                        .Fill, .Hug, v.style(ui.Style { font: face(12.0, 0), color: ink(s, DIM) }))
+                }
+            }
+        }
+    }
+}
+
+priv fn skills_page(mut v: ui.View<Action>, s: Editor) {
+    let .Ready { items, expanded, message, .. } = s.setup.skills else {
+        v.col("loading", ui.Box { h: .Fill, gap: 10.0 }) { mut v =>
+            if s.setup.skills is .Failed { message } {
+                v.text_box("error", message, .Fill, .Hug, v.style(ui.Style { font: face(14.0, 1), color: ink(s, TEXT) }))
+                button(mut v, s, "reload", "Reload project skills", "", skill_event(.Reload), 92.0, 32.0, "Reload", CONTROL, LINE)
+            } else { label(mut v, s, "Loading project skills…") }
+        }
+        return
+    }
+    v.row("actions", ui.Box { gap: 10.0, align: .Center }) { mut v =>
+        button(mut v, s, "add", "Add a skill", "Plus", skill_event(.Add), 120.0, 33.0, "Add a skill", CONTROL, LINE, 16.0, items.len() < 24)
+        v.text_box("status", if !(s.work is .Idle) { s.status.clone() } else if !message.is_empty() { message.clone() }
+            else { "Choose a skill folder or Markdown file to copy into this project. Scripts never run." },
+            .Fill, .Hug, v.style(ui.Style { font: face(13.0, 1), color: ink(s, DIM) }))
+        button(mut v, s, "reload", "Reload project skills", "RefreshCw", skill_event(.Reload), 33.0, 33.0, "", WHITE, LINE)
+    }
+    v.scroll("skills", ui.Box { h: .Fill, gap: 10.0 }) { mut v =>
+        label(mut v, s, "Type /name in chat. Automatic matching uses your current request.", 13.0, 1, DIM)
+        for item in items { skill_row(mut v, s, item, expanded) }
+    }
+}

@@ -1,0 +1,52 @@
+namespace studio
+
+// Recall walks only answered questions in this project's bounded chat
+// history. A chat can be reopened in any order, so use the submission id.
+@derive(Copy, Eq)
+pub enum Recall { Draft, Recalled { id: u64 } }
+
+@derive(Copy, Eq)
+pub enum RecallStep { Older, Newer }
+
+priv fn recall_candidate(turns: Vec<ChatTurn>, cursor: Recall, step: RecallStep, best: u64) -> u64 {
+    let next = best
+    for turn in turns {
+        if !(turn.result is .Some(.Answer { .. })) { continue }
+        if cursor is .Recalled { id } {
+            if step == .Older && turn.id >= id || step == .Newer && turn.id <= id { continue }
+        }
+        if next == 0 || step == .Older && turn.id > next || step == .Newer && turn.id < next { next = turn.id }
+    }
+    next
+}
+
+priv fn next_question(history: Dialogue, step: RecallStep) -> u64 {
+    let next = recall_candidate(history.turns, history.recall, step, 0)
+    for chat in history.previous { next = recall_candidate(chat, history.recall, step, next) }
+    next
+}
+
+priv fn recallable(s: Editor) -> bool {
+    s.dialogue.page == .Conversation && s.chat is .Idle && s.question.marked_line.is_empty() &&
+        s.question.selection.is_empty() && (s.dialogue.recall != .Draft || s.question.value.is_empty())
+}
+
+priv fn recall_question(mut s: Editor, step: RecallStep) {
+    if !recallable(s) || step == .Newer && s.dialogue.recall == .Draft { return }
+    let id = next_question(s.dialogue, step)
+    if id == 0 {
+        if step == .Newer {
+            s.dialogue.recall = .Draft
+            s.question.set("")
+        }
+        return
+    }
+    for turn in s.dialogue.turns {
+        if turn.id == id { set_question(mut s.question, turn.question); s.dialogue.recall = .Recalled { id }; return }
+    }
+    for chat in s.dialogue.previous {
+        for turn in chat {
+            if turn.id == id { set_question(mut s.question, turn.question); s.dialogue.recall = .Recalled { id }; return }
+        }
+    }
+}

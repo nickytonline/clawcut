@@ -1,0 +1,170 @@
+namespace studio
+
+// The MCP path accepts only persisted project grants. Neither a page link
+// nor a search result starts a new request.
+priv const SEARCH_HOST: str = "html.duckduckgo.com"
+priv const BAD_URL: str = r#"{"error":"Use a public HTTPS address without credentials or a custom port."}"#
+
+priv fn web_error(message: str) -> str { "{\"error\":${std.json.encode(message)}}" }
+
+priv fn public_url(raw: str, base: str = "") -> Option<std.url.Url> {
+    if raw.is_empty() || utf16_units(raw) > 2048 || raw.contains("\\") { return .None }
+    for c in raw.chars() { if c < 32 || c >= 127 && c <= 159 { return .None } }
+    let url = if base.is_empty() { std.url.parse(raw) ?? return .None }
+        else { std.url.resolve(base, raw) ?? return .None }
+    if url.scheme != "https" || !url.userinfo.is_empty() || url.port.is_some() || !public_host(url.host) { return .None }
+    if url.fragment.is_some() {
+        let end = url.text.find_from("#", 0) ?? return .None
+        url.text = url.text[0..end].clone()
+        url.fragment = .None
+    }
+    if url.text.len() > 2048 { return .None }
+    .Some(move url)
+}
+
+priv fn web_target(op: str, input: std.json.Value) -> Option<std.url.Url> {
+    if op == "search" {
+        let query = value(input, "query").trim().clone()
+        if !shape(input, ["query"], []) || query.is_empty() || utf16_units(query) > 300 { return .None }
+        for c in query.chars() { if c < 32 || c >= 127 && c <= 159 { return .None } }
+        let target = "https://$SEARCH_HOST/html/?q="
+        std.url.encode_component(mut target, query)
+        return public_url(target)
+    }
+    if !(op == "document" || op == "discover" || op == "download") || !shape(input, ["url"], []) { return .None }
+    public_url(value(input, "url").trim())
+}
+
+priv fn web_kind(path: str) -> str {
+    match suffix(path) {
+        "wav" | "m4a" | "mp3" | "aac" | "flac" | "ogg" => "audio",
+        "mp4" | "m4v" | "mov" | "webm" | "mkv" | "avi" => "video",
+        "png" | "jpg" | "jpeg" | "webp" => "image",
+        _ => "",
+    }
+}
+
+priv fn web_text(text: str, cap: u64, filename: bool = false) -> str {
+    let out = ""
+    let units = 0u64
+    for c in text.chars() {
+        units += if c > 65535 { 2u64 } else { 1u64 }
+        if units > cap { break }
+        if ui.tokens.is_hidden_or_control(c.to_u64().to_u32()) || filename && (c == 47 || c == 92 || c == 58) {
+            out.push(if filename { "_" } else { " " })
+        } else { std.text.push_char(mut out, c) }
+    }
+    out.trim().clone()
+}
+
+priv fn web_asset(url: std.url.Url, mime: str, data: str) -> str {
+    let parts = url.path.split("/")
+    let file = ""
+    std.url.decode_component(parts[parts.len()-1], mut file) catch { std.Malformed {} => file = "" }
+    let name = web_text(file, 2048, true)
+    if utf16_units(name) > 240 {
+        let remove = utf16_units(name)-240
+        let i = 0u64
+        let start = 0u64
+        for (offset, c) in std.text.char_indices(name) {
+            if i >= remove { start = offset; break }
+            i += if c > 65535 { 2u64 } else { 1u64 }
+        }
+        name = name[start..name.len()].clone()
+    }
+    if web_kind(name).is_empty() {
+        let ext = match mime {
+            "video/mp4" => "mp4", "video/quicktime" => "mov", "video/webm" => "webm",
+            "video/x-matroska" => "mkv", "audio/mpeg" => "mp3", "audio/mp4" => "m4a",
+            "audio/wav" | "audio/x-wav" => "wav", "audio/ogg" => "ogg", "audio/aac" => "aac",
+            "audio/flac" => "flac", "image/png" => "png", "image/jpeg" => "jpg", "image/webp" => "webp",
+            _ => return web_error("Choose a direct PNG, JPEG, WebP, video or audio URL."),
+        }
+        if name.is_empty() { name = "download" }
+        name.push(".$ext")
+    }
+    let result = json("{}")
+    put(mut result, "name", string(name))
+    if web_kind(name) != "image" { put(mut result, "extension", string(suffix(name))) }
+    put(mut result, "data", string(data))
+    result.encode()
+}
+
+@derive(std.Json)
+pub struct WebRow {
+    url: str
+    label: str
+    allowed: bool
+    @std.Json(omit_empty)
+    kind: Option<str> = .None
+}
+
+@derive(std.Json)
+pub struct WebSources {
+    untrusted: bool = true
+    url: str
+    title: str
+    text: str
+    links: Vec<WebRow> = []
+    assets: Vec<WebRow> = []
+}
+
+priv fn page_result(page: Page, url: std.url.Url, rules: Vec<DomainRule>, op: str, local: bool = false) -> str {
+    let search = op == "search"
+    let base = if local { same_site(page.base,url) ?? url.clone() } else { public_url(page.base, url.text) ?? url.clone() }
+    let found = WebSources { url: url.text.clone(), title: web_text(page.title, 240),
+        text: if op == "document" { web_text(page.text, 12000) } else { "" } }
+    let seen = Set.new<str>()
+    seen.insert(url.text.clone())
+    for i in 0..page.assets.len()+page.links.len() {
+        let media = i < page.assets.len()
+        let j = if media { 0u64 } else { i-page.assets.len() }
+        if search && (media || !page.links[j].result) { continue }
+        let href = if media { page.assets[i].href.clone() } else { page.links[j].href.clone() }
+        let target = if local { same_site(href, base) ?? continue } else { public_url(href, base.text) ?? continue }
+        if search && (target.host == "duckduckgo.com" || target.host.ends_with(".duckduckgo.com")) {
+            let wrapped: Option<str> = try std.url.query_param(target.query ?? "", "uddg")
+            if wrapped is .Some(link) {
+                target = public_url(link) ?? continue
+            }
+        }
+        if seen.contains(target.text) { continue }
+        seen.insert(target.text.clone())
+        let kind = if search { "" } else if media { page.assets[i].kind.clone() } else { web_kind(target.path) }
+        let label = if media { page.assets[i].label.clone() } else { page.links[j].label.clone() }
+        let row = WebRow { url: target.text.clone(), label: web_text(label, 160), allowed: !local && permitted_url(rules, target) }
+        if !kind.is_empty() && found.assets.len() < 40 {
+            row.kind = .Some(move kind)
+            found.assets.push(move row)
+        } else if kind.is_empty() && found.links.len() < (if search { 10u64 } else { 30u64 }) {
+            found.links.push(move row)
+        }
+    }
+    if search && found.links.is_empty() { return web_error("DuckDuckGo returned no usable HTTPS results. Try a different query or provide a page URL.") }
+    std.json.encode(found)
+}
+
+test "public URLs require HTTPS and path grants match full segments across redirects" {
+    for bad in ["http://example.com", "https://user@example.org/", "https://a.local/", "https://x.org:8080/",
+        "https://127.0.0.1/", "https://[::1]/", "https://a.org\\@b.org", "https://a.org/\n"] {
+        assert public_url(bad).is_none()
+    }
+    let .Some(url) = public_url("https://EXAMPLE.org:443/shot/index#start") else { assert false; return }
+    assert url.text == "https://example.org/shot/index"
+    let rules: Vec<DomainRule> = [DomainRule { host: "example.org", includeSubdomains: false, pathPrefix: .Some("/shot") }]
+    let page = extract_page(r#"<img src="a.png"><a href="a.png#v">dup</a><a href="../shot2">other</a><a href="../shot">clips</a><a href="http://x.org/">bad</a>"#, false, Map.new<str,str>())
+    let .Ok(res) = try std.json.decode<WebSources>(page_result(page, url, rules, "document")) else { assert false; return }
+    assert res.untrusted && res.assets.len() == 1 && res.assets[0].allowed
+    assert res.links.len() == 2 && !res.links[0].allowed && res.links[1].allowed
+    let .Some(asset) = public_url("https://example.org/a%2Fb%3Ac") else { assert false; return }
+    assert value(json(web_asset(asset, "video/mp4", "YWJj")), "name") == "a_b_c.mp4"
+}
+
+test "search unwraps only result links and never returns body text or media" {
+    let .Some(url) = web_target("search", json(r#"{"query":"a & b"}"#)) else { assert false; return }
+    assert url.text == "https://html.duckduckgo.com/html/?q=a%20%26%20b"
+    let page = extract_page(r#"<img src="pic.png"><a href="/ignored">ignored</a><a class="result__a" href="//duckduckgo.com/l/?uddg=https%3A%2F%2Fexample.org%2Fa">Test</a>"#, false, Map.new<str,str>())
+    let .Ok(res) = try std.json.decode<WebSources>(page_result(page, url, [], "search")) else { assert false; return }
+    assert res.assets.is_empty() && res.text.is_empty() && res.links.len() == 1
+    assert res.links[0].url == "https://example.org/a" && !res.links[0].allowed
+}

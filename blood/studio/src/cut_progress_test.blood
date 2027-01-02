@@ -1,0 +1,113 @@
+namespace studio
+
+priv fn trimmed_example() -> Option<Editor> {
+    let s = example() ?? return .None
+    s.project.cut.clips[0].offset = 10
+    s.project.cut.clips[0].frames = 80
+    s.setup.root = "/demo"
+    .Some(move s)
+}
+
+test "timeline join progress persists only for the same folder and source edges" {
+    provide { std.sys.MemFs, std.sys.Random.Fixed } {
+        for dir in ["/demo", "/copy", "/profile"] {
+            assert (try std.sys.Fs.make_dir_all(dir)).is_ok()
+        }
+        let .Some(s) = trimmed_example() else { assert false; return }
+        let original = std.json.encode(s.project.cut)
+        let scene = ui.Scene.open<Action>(4096, 1050.0, 700.0)
+        scene.prefer(.Instant)
+        let sh = ui.FakeShell {}
+        setup_click(mut scene, mut s, timeline_bar().child("review").child("hit"))
+        let mark = cut_viewer_id().child("navigate").child("Mark reviewed").child("hit")
+        setup_click(mut scene, mut s, mark)
+        assert s.joins.progress.save == .Pending && boundaries(s)[0].reviewed
+        assert save_progress(mut s, "/profile") && s.joins.progress.save == .Clean
+        assert !save_progress(mut s, "/profile")
+        let file = progress_file("/profile", "/demo")
+        let data = bounded_file(file, 35000) ?? ""
+        assert !data.contains("clip") && !data.contains("source") && data.len() == 68
+        assert s.past.is_empty() && s.rev == 1 && std.json.encode(s.project.cut) == original
+        let .Some(next) = trimmed_example() else { assert false; return }
+        load_progress(mut next, "/profile")
+        act(mut next, .Tool { tool: .Cuts })
+        assert next.frame == 0 && current_join(next, boundaries(next)) == 1
+        assert preview_frame(next) == 20 && boundaries(next)[0].reviewed && !boundaries(next)[1].reviewed
+        act(mut next, .Dismiss)
+        next.setup.root = "/copy"
+        load_progress(mut next, "/profile")
+        assert next.joins.progress.recent.is_empty()
+        next.setup.root = "/demo"
+        load_progress(mut next, "/profile")
+        next.project.cut.clips[0].offset = 11
+        assert !boundaries(next)[0].reviewed
+        next.project.cut.clips[0].offset = 10
+        assert boundaries(next)[0].reviewed
+        let _ = scene.step_with(s, mut sh, ui.OutlineText {}, screen)
+        assert scene.a11y.speak(mark).contains("Mark unreviewed")
+        scene.input_with(mut s, .Focus { id: mark }, screen, handle)
+        scene.input_with(mut s, .Key { key: .Enter }, screen, handle)
+        assert save_progress(mut s, "/profile") && read_progress(file).is_empty()
+        assert s.joins.progress.save == .Clean && s.past.is_empty() && s.rev == 1
+    }
+}
+
+test "timeline join progress rejects corrupt files and recovers on the next mark" {
+    provide { std.sys.MemFs, std.sys.Random.Fixed } {
+        assert (try std.sys.Fs.make_dir_all("/demo")).is_ok()
+        let .Some(s) = trimmed_example() else { assert false; return }
+        act(mut s, .Tool { tool: .Cuts })
+        act(mut s, join_event(s, .Mark))
+        assert save_progress(mut s, "/demo") && s.joins.progress.save == .Failed
+        assert !(std.sys.Fs.exists(progress_file("/demo", "/demo")) ?? true)
+        assert boundaries(s)[0].reviewed && !save_progress(mut s, "/demo")
+        assert (try std.sys.Fs.make_dir_all("/profile")).is_ok()
+        act(mut s, join_event(s, .Go { index: 1 }))
+        act(mut s, join_event(s, .Mark))
+        assert save_progress(mut s, "/profile") && s.joins.progress.save == .Clean
+        let file = progress_file("/profile", "/demo")
+        let keys = read_progress(file)
+        assert keys.len() == 2
+        let many = Vec.new<str>()
+        for i in 0..501 { many.push(std.enc.hex_32(std.crypto.sha256("$i"))) }
+        assert write(file, std.json.encode(many)) && read_progress(file).len() == 501
+        load_progress(mut s, "/profile")
+        act(mut s, join_event(s, .Mark))
+        assert s.joins.progress.recent.len() == 501 && boundaries(s)[1].reviewed
+        assert !s.joins.progress.recent.contains(many[0]) && s.joins.progress.recent.contains(many[1])
+        many.push(keys[0].clone())
+        let duplicate: Vec<str> = [keys[0].clone(),keys[0].clone()]
+        for bad in ["{", "[\"private\"]", std.json.encode(duplicate), std.json.encode(many), std.text.repeat("x", 35001)] {
+            assert write(file, bad) && read_progress(file).is_empty()
+        }
+        assert s.rev == 1 && s.past.is_empty()
+    }
+}
+
+test "timeline join progress goes to the outgoing frame and resumes only at that selection" {
+    let .Some(s) = example() else { assert false; return }
+    s.project.cut.clips[0].offset = 10
+    s.project.cut.clips[0].frames = 40
+    let second = s.project.cut.clips[0].clone()
+    second.id = "next"
+    second.offset = 80
+    s.project.cut.clips.push(move second)
+    act(mut s, .Tool { tool: .Cuts })
+    act(mut s, join_event(s, .Go { index: 1 }))
+    act(mut s, join_event(s, .Mark))
+    act(mut s, join_event(s, .Order))
+    assert s.frame == 0
+    act(mut s, join_event(s, .Go { index: 0 }))
+    act(mut s, join_event(s, .Order))
+    assert s.frame == 0 && current_join(s, boundaries(s)) == 1
+    let scene = ui.Scene.open<Action>(4096, 1050.0, 700.0)
+    scene.prefer(.Instant)
+    setup_click(mut scene, mut s, cut_actions().child("actions").child("timeline").child("hit"))
+    assert s.popup is .Closed && s.selection == ["clip"] && s.frame == 39 && s.playback == .Paused
+    act(mut s, .Tool { tool: .Cuts })
+    assert current_join(s, boundaries(s)) == 1
+    act(mut s, .Dismiss)
+    act(mut s, .Seek { frame: 38 })
+    act(mut s, .Tool { tool: .Cuts })
+    assert current_join(s, boundaries(s)) == 0 && s.rev == 1 && s.past.is_empty()
+}

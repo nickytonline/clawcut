@@ -1,0 +1,236 @@
+namespace studio
+
+// Storage.Idle → ExportDialog → cancel or hand off to Work.Queued/Waiting.
+// Only the broker can choose a destination, approve replacements and render.
+@derive(Copy, Eq)
+pub enum ExportSize { Hd, Qhd, Uhd }
+
+@derive(Copy, Eq)
+pub enum ExportSource { Audio, Markers }
+
+@derive(Copy, Eq)
+pub enum ExportField { Resolution, Fps, Captions }
+
+// Opening a list highlights its current value. Moving the highlight never
+// mutates the draft. Accept commits that choice and Escape only closes the list.
+@derive(Copy, Eq)
+pub enum ExportMenu { Closed, Open { field: ExportField, index: i64 } }
+
+@derive(Copy, Eq)
+pub struct ExportDraft {
+    revision: i64
+    size: ExportSize
+    fps: i64 = 60
+    source: ExportSource
+    srt: bool = false
+    vtt: bool = false
+    txt: bool = false
+    remember: bool = false
+    menu: ExportMenu = .Closed
+}
+
+@derive(Copy, Eq)
+pub enum ExportAction {
+    Open { field: ExportField }
+    Highlight { index: i64 }
+    Pick { index: i64 }
+    Dismiss
+    Size { size: ExportSize }
+    Rate { fps: i64 }
+    Source { source: ExportSource }
+    Srt, Vtt, Txt, All, Remember, ChooseDestination, Cancel
+}
+
+@derive(Copy, Eq)
+priv enum ExportOrigin { Dialog, Mcp }
+
+priv fn resolution(size: ExportSize) -> str {
+    match size { .Hd => "1080p", .Qhd => "1440p", .Uhd => "4K" }
+}
+
+priv fn export_target(s: Editor) -> std.json.Value {
+    if s.storage is .ExportDialog { draft } {
+        let format = target(resolution(draft.size), draft.fps, s.project.cut.portrait, false)
+        put(mut format, "source", string("exportDialog"))
+        return format
+    }
+    target(s.resolution, 60, s.project.cut.portrait, false)
+}
+
+priv fn export_draft(s: Editor, sources: clawcut.Captions) -> ExportDraft {
+    let size = match s.resolution { "1080p" => ExportSize.Hd, "1440p" => ExportSize.Qhd, _ => ExportSize.Uhd }
+    ExportDraft { revision: s.rev, size, source: if sources.markers && !sources.audio { .Markers } else { .Audio } }
+}
+
+priv fn export_settings(draft: ExportDraft) -> std.json.Value {
+    let formats = Vec.new<str>()
+    if draft.srt { formats.push("srt") }
+    if draft.vtt { formats.push("vtt") }
+    if draft.txt { formats.push("txt") }
+    let source = if draft.source == .Markers { "markers" } else { "audio" }
+    json("{\"resolution\":\"${resolution(draft.size)}\",\"fps\":${draft.fps},\"formats\":${std.json.encode(formats)},\"source\":\"$source\",\"rememberResolution\":${draft.remember}}")
+}
+
+priv fn export_defaults(s: Editor, sources: clawcut.Captions) -> std.json.Value {
+    export_settings(export_draft(s, sources))
+}
+
+priv fn caption_sources(s: Editor) -> clawcut.Captions {
+    clawcut.snapshot(s.project.cut, visible_assets(s)).captionSources
+}
+
+priv fn open_export(mut s: Editor) {
+    if s.storage != .Idle || !(s.popup is .Closed) { return }
+    if duration(s) == 0 { s.status = "Export needs a clip or title"; return }
+    s.playback = .Paused
+    s.storage = .ExportDialog { draft: export_draft(s, caption_sources(s)) }
+}
+
+priv fn export_index(draft: ExportDraft, field: ExportField) -> i64 {
+    match field {
+        .Resolution => match draft.size { .Hd => 0, .Qhd => 1, .Uhd => 2 },
+        .Fps => if draft.fps == 60 { 0 } else { 1 },
+        .Captions => if draft.source == .Audio { 0 } else { 1 },
+    }
+}
+
+priv fn export_items(field: ExportField) -> i64 { if field == .Resolution { 3 } else { 2 } }
+
+priv fn caption_choice(sources: clawcut.Captions, draft: ExportDraft) -> bool {
+    sources.audio && sources.markers && (draft.srt || draft.vtt || draft.txt)
+}
+
+priv fn export_item(field: ExportField, index: i64) -> ExportAction {
+    match field {
+        .Resolution => .Size { size: match index { 0 => .Hd, 1 => .Qhd, _ => .Uhd } },
+        .Fps => .Rate { fps: if index == 0 { 60 } else { 30 } },
+        .Captions => .Source { source: if index == 0 { .Audio } else { .Markers } },
+    }
+}
+
+priv fn configure_export(mut s: Editor, draft: ExportDraft, event: ExportAction) {
+    if event == .Cancel || draft.revision != s.rev {
+        s.storage = .Idle
+        s.status = if draft.revision != s.rev { "Export cancelled • cut changed" } else { "Export cancelled" }
+        return
+    }
+    let sources = caption_sources(s)
+    let next = draft
+    if draft.menu is .Open { field, .. } {
+        let count = export_items(field)
+        match event {
+            .Dismiss => next.menu = .Closed,
+            .Highlight { index: to } => next.menu = .Open { field, index: std.num.clamp(to, 0, count-1) },
+            .Pick { index: to } => {
+                if to < 0 || to >= count { return }
+                next.menu = .Closed
+                configure_export(mut s, next, export_item(field, to))
+                return
+            },
+            _ => return,
+        }
+        s.storage = .ExportDialog { draft: next }
+        return
+    }
+    match event {
+        .Open { field } => {
+            if field == .Captions && !caption_choice(sources, draft) { return }
+            next.menu = .Open { field, index: export_index(draft, field) }
+        },
+        .Highlight { .. } | .Pick { .. } | .Dismiss => return,
+        .Size { size } => {
+            if draft.size != size { next.remember = false }
+            next.size = size
+        },
+        .Rate { fps } => { if fps == 30 || fps == 60 { next.fps = fps } },
+        .Remember => next.remember = resolution(draft.size) != s.resolution && !draft.remember,
+        .Source { source } => {
+            if caption_choice(sources, draft) { next.source = source }
+        },
+        .Srt => next.srt = !draft.srt,
+        .Vtt => next.vtt = !draft.vtt,
+        .Txt => next.txt = !draft.txt,
+        .All => {
+            next.srt = !(draft.srt && draft.vtt && draft.txt)
+            next.vtt = next.srt
+            next.txt = next.srt
+        },
+        .ChooseDestination => {
+            let raw = export_settings(draft)
+            put(mut raw, "revision", string(s.version))
+            s.storage = .Idle
+            let reply = prepare_export(mut s, raw, .Dialog)
+            if reply.error { s.status = reply.text.clone() }
+            return
+        },
+        .Cancel => return,
+    }
+    if (next.srt || next.vtt || next.txt) && !sources.audio && !sources.markers { return }
+    s.storage = .ExportDialog { draft: next }
+}
+
+priv fn export_options(s: Editor, raw: std.json.Value, sources: clawcut.Captions) -> std.json.Value {
+    let defaults = export_defaults(s, sources)
+    for key in ["resolution", "fps", "formats", "source", "rememberResolution", "path"] {
+        let item = prop(raw, key)
+        if !item.is_null() { put(mut defaults, key, item) }
+    }
+    defaults
+}
+
+// Origin comes from the caller, never from tool arguments. A local click
+// approves just this draft; it cannot grant direct access to another client.
+priv fn prepare_export(mut s: Editor, raw: std.json.Value, origin: ExportOrigin) -> Reply {
+    let path = value(raw, "path")
+    if duration(s) == 0 { return result("The timeline is empty.", true) }
+    if !path.is_empty() && !absolute(path) { return result("Supply an absolute or ~/ folder or MP4 path.", true) }
+    let sources = caption_sources(s)
+    let options = export_options(s, raw, sources)
+    let formats = std.json.decode<Vec<str>>(prop(options, "formats").encode()) ?? return result("Invalid sidecars", true)
+    let seen = Set.new<str>()
+    for item in formats {
+        if seen.contains(item) { return result("Duplicate sidecar format.", true) }
+        seen.insert(item.clone())
+    }
+    if !formats.is_empty() {
+        if !(if value(options, "source") == "audio" { sources.audio } else { sources.markers }) {
+            return result("No captions available from this source.", true)
+        }
+    }
+    if (prop(raw, "rememberResolution").as_bool() ?? false) && prop(raw, "resolution").is_null() {
+        return result("Supply an explicit resolution to remember.", true)
+    }
+    let call = Call { name: "export_video", arguments: .Some(raw.clone()) }
+    if origin == .Dialog || direct(s) { return queue_job(mut s, call) }
+    let steps = Vec.new<str>()
+    steps.push("Export ${value(options, "resolution")} at ${prop(options, "fps").as_i64() ?? 60} fps")
+    steps.push(if path.is_empty() { "Choose a destination in Clawcut" } else { path.clone() })
+    if !formats.is_empty() { steps.push("Captions from ${value(options, "source")} • ${std.text.join(formats, ", ")}") }
+    if prop(options, "rememberResolution").as_bool() ?? false { steps.push("Remember this resolution on this device") }
+    review_command(mut s, call, steps)
+}
+
+priv fn exporting(s: Editor) -> bool {
+    match s.work {
+        .Queued { call, .. } => call.name == "export_video",
+        .Waiting { call, .. } => call.name == "export_video",
+        _ => false,
+    }
+}
+
+priv fn export_status(mut s: Editor, reply: Reply) {
+    let data = if reply.error { std.json.Value.Null } else { json(reply.text) }
+    if value(data, "status") == "cancelled" { s.status = "Export cancelled"; return }
+    if reply.error || value(data, "status") != "exported" {
+        s.status = "Export failed • check media and destination"
+        return
+    }
+    let version = value(data, "version")
+    s.reports.index = 0
+    let formats = std.json.decode<Vec<str>>(prop(data, "formats").encode()) ?? []
+    let partial = prop(data, "captionError").as_bool() ?? false
+    let extra = if partial { " • captions failed" } else if formats.is_empty() { "" } else { " + ${std.text.join(formats, ", ")}" }
+    s.status = if partial { "Exported MP4 • captions failed" } else { "Exported $version" }
+    s.exports.push("$version   ${value(data, "resolution")}   ${prop(data, "fps").as_i64() ?? 60} fps   MP4$extra")
+    if s.exports.len() > 100 { let _ = s.exports.remove(0) ?? return }
+}

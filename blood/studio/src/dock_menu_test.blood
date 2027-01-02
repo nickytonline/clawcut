@@ -1,0 +1,140 @@
+namespace studio
+
+test "Agent panel layout opens without moving the panel and checks the current dock" {
+    for dock in [Dock.Right, Dock.Left, Dock.Above] {
+        let .Some(s) = example() else { assert false; return }
+        s.workspace.dock = dock
+        s.workspace.agent = 264.0
+        s.question.set("Unsent draft")
+        let scene = ui.Scene.open<Action>(4096, 1050.0, 700.0+titlebar_height())
+        scene.prefer(.Instant)
+        let sh = ui.FakeShell {}
+        let trigger = agent_id(dock).child("head").child("dock").child("hit")
+        setup_click(mut scene, mut s, trigger)
+        let _ = scene.step_with(s, mut sh, ui.OutlineText {}, screen)
+        assert s.workspace.dock == dock
+        assert scene.a11y.speak(trigger).contains("Agent panel layout")
+        assert s.popup is .Layout { highlight: .None }
+        let .Some(r) = scene.rect_of(trigger) else { assert false; return }
+        let .Some(box) = scene.rect_of(ui.Id.root().child("workspace").child("anchor").child("layout")) else { assert false; return }
+        assert box.x >= 8.0 && box.x+box.w <= 1042.0
+        assert (box.y-r.y-r.h-6.0).abs() <= 1.0 && r.x > box.x && r.x+r.w < box.x+box.w
+        for position in [Dock.Right, .Left, .Above] {
+            let item = dock_option(position)
+            assert scene.a11y.speak(item).starts_with(dock_label(position))
+            assert scene.a11y.speak(item).contains("checked") == (dock == position)
+            let .Some(row) = scene.rect_of(item) else { assert false; return }
+            assert row.y >= box.y && row.y+row.h <= box.y+box.h && row.h >= 33.0
+        }
+        scene.input_with(mut s, .Key { key: .Escape }, screen, handle)
+        let _ = scene.step_with(s, mut sh, ui.OutlineText {}, screen)
+        assert s.popup is .Closed && s.workspace.dock == dock && scene.focused() == trigger
+        assert s.question.value == "Unsent draft" && s.rev == 1 && s.past.is_empty()
+    }
+}
+
+test "Agent panel layout opens at either end and navigates independently of the checked radio" {
+    for opener in [ui.KeyIn.Up, .Down, .Enter, .Space] {
+        let .Some(s) = example() else { assert false; return }
+        s.workspace.dock = .Left
+        s.frame = 20
+        s.selection = ["clip"]
+        s.dialogue.reference = .Some("source")
+        set_question(mut s.question, "Unsent\ndraft")
+        let scene = ui.Scene.open<Action>(4096, 1050.0, 700.0+titlebar_height())
+        scene.prefer(.Instant)
+        let sh = ui.FakeShell {}
+        let _ = scene.step_with(s, mut sh, ui.OutlineText {}, screen)
+        scene.input_with(mut s, .Focus { id: agent_id(.Left).child("head").child("dock").child("hit") }, screen, handle)
+        scene.input_with(mut s, .Key { key: opener }, screen, handle)
+        let first: Dock = if opener is .Up { .Above } else { .Right }
+        let _ = scene.step_with(s, mut sh, ui.OutlineText {}, screen)
+        assert scene.focused() == dock_option(first)
+        for key in [ui.KeyIn.Home, .Up, .Down, .Down, .End] {
+            scene.input_with(mut s, .Key { key }, screen, handle)
+            let _ = scene.step_with(s, mut sh, ui.OutlineText {}, screen)
+            assert s.workspace.dock == .Left && scene.a11y.speak(dock_option(.Left)).contains("checked")
+            assert s.frame == 20 && s.playback == .Paused && s.rev == 1 && s.past.is_empty()
+        }
+        assert scene.focused() == dock_option(.Above)
+        scene.input_with(mut s, .Key { key: .Enter }, screen, handle)
+        let _ = scene.step_with(s, mut sh, ui.OutlineText {}, screen)
+        assert s.popup is .Closed && s.workspace.dock == .Above
+        assert scene.focused() == agent_id(.Above).child("head").child("dock").child("hit")
+        assert s.selection == ["clip"] && s.frame == 20 && s.dialogue.reference == .Some("source")
+        assert s.question.value == "Unsent\ndraft" && s.rev == 1 && s.past.is_empty()
+    }
+}
+
+test "Agent panel layout consumes outside clicks, suppresses shortcuts and exits with Tab" {
+    let .Some(s) = example() else { assert false; return }
+    let scene = ui.Scene.open<Action>(4096, 1050.0, 700.0+titlebar_height())
+    scene.prefer(.Instant)
+    let sh = ui.FakeShell {}
+    let head = agent_id(.Right).child("head")
+    let trigger = head.child("dock").child("hit")
+    setup_click(mut scene, mut s, trigger)
+    let _ = scene.step_with(s, mut sh, ui.OutlineText {}, screen)
+    scene.input_with(mut s, .Key { key: .Char { ch: 110 } }, screen, handle)
+    act(mut s, .Step { frames: 1 })
+    act(mut s, .Edit { op: "remove" })
+    assert s.popup is .Layout { .. } && s.frame == 0 && s.past.is_empty()
+    setup_click(mut scene, mut s, head.child("hide").child("hit"))
+    assert s.right && s.popup is .Closed && s.workspace.dock == .Right
+    for backward in [true, false] {
+        setup_click(mut scene, mut s, trigger)
+        let _ = scene.step_with(s, mut sh, ui.OutlineText {}, screen)
+        scene.input_with(mut s, .Key { key: .Up }, screen, handle)
+        let _ = scene.step_with(s, mut sh, ui.OutlineText {}, screen)
+        assert scene.focused() == dock_option(.Above)
+        scene.input_with(mut s, .Key { key: .Tab, mods: ui.Mods { shift: backward } }, screen, handle)
+        let _ = scene.step_with(s, mut sh, ui.OutlineText {}, screen)
+        let next = if backward { head.child("chats").child("new") } else { head.child("settings") }
+        assert s.popup is .Closed && scene.focused() == next.child("hit")
+        assert s.workspace.dock == .Right && s.rev == 1 && s.frame == 0
+    }
+}
+
+test "Agent panel layout ignores late choices, hidden triggers and stale answers while accepting a real proposal" {
+    let .Some(s) = example() else { assert false; return }
+    s.right = false
+    act(mut s, .Layout { event: .Open })
+    assert s.popup is .Closed
+    s.right = true
+    act(mut s, .Layout { event: .Open })
+    act(mut s, .BarWindow { focused: false })
+    act(mut s, .Layout { event: .Choose { dock: .Above } })
+    assert s.workspace.dock == .Right && s.popup is .Closed
+    s.model = "local"
+    s.composer = loaded_skills([])
+    s.question.set("Split at frame 45")
+    act(mut s, .Ask)
+    s.chat = .Waiting { id: 1, revision: 1, since: 0 }
+    act(mut s, .Layout { event: .Open })
+    received(mut s, 2, "late answer")
+    assert s.popup is .Layout { .. } && s.chat is .Waiting { .. }
+    received(mut s, 1, r#"{"answer":"Review this split.","edits":[{"op":"split","id":"clip","at":45}]}"#)
+    assert s.popup is .Closed && s.review is .Pending { .. } && s.rev == 1
+    act(mut s, .Layout { event: .Open })
+    assert s.popup is .Closed && s.review is .Pending { .. } && s.workspace.dock == .Right
+}
+
+test "Agent panel layout follows the pointer, wraps in one batch and ignores a queued choice after dismissal" {
+    let .Some(s) = example() else { assert false; return }
+    let scene = ui.Scene.open<Action>(4096, 1400.0, 900.0)
+    scene.prefer(.Instant)
+    let sh = ui.FakeShell {}
+    let trigger = agent_id(.Right).child("head").child("dock").child("hit")
+    setup_click(mut scene, mut s, trigger)
+    let _ = scene.step_with(s, mut sh, ui.OutlineText {}, screen)
+    let .Some(row) = scene.rect_of(dock_option(.Above)) else { assert false; return }
+    scene.input_with(mut s, .Move { x: row.x+10.0, y: row.y+14.0 }, screen, handle)
+    let _ = scene.step_with(s, mut sh, ui.OutlineText {}, screen)
+    assert scene.focused() == dock_option(.Above) && s.workspace.dock == .Right
+    for key in [ui.KeyIn.Down, .Down, .Space] {
+        scene.input_with(mut s, .Key { key }, screen, handle)
+    }
+    assert s.workspace.dock == .Left && s.popup is .Closed && s.playback == .Paused
+    act(mut s, .Layout { event: .Choose { dock: .Above } })
+    assert s.workspace.dock == .Left && s.rev == 1 && s.frame == 0
+}

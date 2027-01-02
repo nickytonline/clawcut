@@ -1,0 +1,259 @@
+namespace studio
+
+test "local audio reviews the named video without a model or an active timeline selection" {
+    let .Some(s) = example() else { assert false; return }
+    s.panel = .Chat
+    s.composer = loaded_skills([])
+    for text in ["Extract audio from Overview", "Could you separate the sound from Overview?"] {
+        s.question.set(text)
+        let route = draft_route(s)
+        assert route_label(route, text) == "Local audio"
+        assert can_submit(s, route)
+        assert s.chat is .Idle && s.review is .Idle && s.past.is_empty()
+    }
+}
+
+test "local audio recognizes the bundled command without running a model" {
+    let .Some(s) = example() else { assert false; return }
+    s.panel = .Chat
+    s.composer = loaded_skills([json(r#"{"name":"extract-audio","approved":true,"builtIn":true,"manualOnly":true}"#)])
+    s.question.set("/extract-audio all")
+    let route = draft_route(s)
+    assert route_label(route, s.question.value) == "Local audio"
+    assert can_submit(s, route)
+}
+
+priv fn audio_doc() -> Option<Document> {
+    document(r#"{"version":1,"name":"Demo","assets":[{"id":"v","name":"Overview.mp4","kind":"video","frames":120,"audio":true},{"id":"picture","name":"Report","kind":"image","frames":60,"audio":false}],"clips":[{"id":"A","asset":"v","offset":20,"frames":30,"fade":false},{"id":"still","asset":"picture","frames":60,"fade":false},{"id":"B","asset":"v","offset":75,"frames":45,"fade":false}],"notes":[],"markers":[],"portrait":false}"#)
+}
+
+priv fn audio_catalog() -> Vec<std.json.Value> {
+    [json(r#"{"name":"extract-audio","approved":true,"builtIn":true,"manualOnly":true}"#)]
+}
+
+priv fn audio_editor(doc: Document) -> Option<Editor> {
+    let p = project(doc) ?? return .None
+    .Some(Editor { project: move p, panel: .Chat, connected: true, access: .Session, composer: loaded_skills(audio_catalog()) })
+}
+
+priv fn send_audio(mut s: Editor, doc: Document, text: str) -> bool {
+    act(mut s, .Question { text: text.clone() })
+    act(mut s, .Ask)
+    let q = queued_question(s, doc) ?? return false
+    let .Some(.Reply { raw }) = resolve_request(std.json.encode(q), .Some(test_catalog(audio_catalog())), .Broker) else { return false }
+    let id = s.sequence
+    s.chat = .Waiting { id, revision: s.rev, since: 0 }
+    received(mut s, id, raw)
+    s.chat is .Idle
+}
+
+priv const AUDIO_BATCH: str = r#"{"assets":[{"id":"wav","name":"Overview audio","path":"media/wav.wav","kind":"audio","frames":120,"audio":true,"extractedFrom":{"asset":"v","stream":0}}]}"#
+
+priv fn audio_result(mut s: Editor, mut doc: Document, result: str) {
+    provide { std.sys.MemFs, std.sys.Random.Fixed, std.sys.Clock.Fixed } {
+        work_io(mut s, mut doc, ".", "")
+        let .Waiting { id, .. } = s.work else { assert false; return }
+        let job = json(take("./work-$id") ?? "")
+        assert value(job, "op") == "recordings" && prop(job, "stream").as_i64() == .Some(0)
+        assert write("./done-$id", result)
+        work_io(mut s, mut doc, ".", "")
+        assert s.work is .Idle
+    }
+}
+
+test "local audio uses the frozen selection and batch and keeps IDs case sensitive" {
+    let .Some(doc) = audio_doc() else { assert false; return }
+    let .Some(s) = audio_editor(doc) else { assert false; return }
+    let p = s.project
+    let selected: Option<str> = .Some("A")
+    let batch: Vec<str> = ["A", "B"]
+    let skill: Option<std.json.Value> = .Some(audio_catalog()[0].clone())
+    for text in ["Extract audio", "Would you please detach the sound on the selected video clips?"] {
+        assert audio_targets(p, text, selected, batch, .None) == .Some(["A", "B"])
+    }
+    assert audio_targets(p, "Extract audio from this video.", selected, batch, .None) == .Some(["A"])
+    assert audio_targets(p, "Separate sound for every video", selected, batch, .None) == .Some(["A", "still", "B"])
+    assert audio_targets(p, "/extract-audio Extract audio from B, A!", selected, batch, skill) == .Some(["B", "A"])
+    assert audio_targets(p, "/extract-audio B, A", selected, batch, skill) == .Some(["B", "A"])
+    assert audio_targets(p, "/extract-audio B missing", selected, batch, skill) == .Some([])
+    assert audio_targets(p, "/extract-audio Overview", selected, batch, skill) == .Some([])
+    for text in ["Don't extract audio", "Extract audio from Overview", "How do I separate sound?", "Extract audio then trim"] {
+        assert audio_targets(p, text, selected, batch, .None).is_none()
+    }
+    act(mut s, .Select { index: 0 })
+    s.selection = batch.clone()
+    s.question.set("/extract-audio")
+    act(mut s, .Ask)
+    act(mut s, .Select { index: 1 })
+    let .Some(q) = queued_question(s, doc) else { assert false; return }
+    let .Some(.Reply { raw }) = resolve_request(std.json.encode(q), .Some(test_catalog(audio_catalog())), .Broker) else { assert false; return }
+    assert raw == audio_reply(batch)
+    s.chat = .Waiting { id: 1, revision: 1, since: 0 }
+    received(mut s, 1, raw)
+    assert s.review is .Pending { steps, .. } && steps.len() == 4
+}
+
+test "local audio respects skill overrides, automatic matches, revoked approvals and stopped requests" {
+    let .Some(doc) = audio_doc() else { assert false; return }
+    let .Some(s) = audio_editor(doc) else { assert false; return }
+    s.question.set("/extract-audio all")
+    s.composer = loaded_skills([json(r#"{"name":"extract-audio","approved":false}"#)])
+    assert draft_route(s) is .Unknown
+    s.composer = loaded_skills([json(r#"{"name":"extract-audio","approved":true,"automatic":true,"instructions":"Guide"}"#)])
+    assert draft_route(s) is .Skill { .. } && !can_submit(s, draft_route(s))
+    s.question.set("Extract audio")
+    assert draft_route(s) is .Skill { .. }
+    s.composer = loaded_skills(audio_catalog())
+    s.question.set("/extract-audio all")
+    act(mut s, .Ask)
+    let .Some(q) = queued_question(s, doc) else { assert false; return }
+    let .Some(.Reply { raw }) = resolve_request(std.json.encode(q), .Some(test_catalog([])), .Broker) else { assert false; return }
+    assert raw == SKILLS_CHANGED
+    s.chat = .Waiting { id: 1, revision: 1, since: 0 }
+    received(mut s, 1, raw)
+    assert s.composer is .New && s.review is .Idle
+    s.composer = loaded_skills(audio_catalog())
+    act(mut s, .Ask)
+    s.chat = .Waiting { id: 2, revision: 1, since: 0 }
+    act(mut s, .CancelQuestion)
+    received(mut s, 2, audio_reply(["A", "still", "B"]))
+    assert s.chat is .Cancelling { local: true, .. } && s.review is .Idle && s.question.value == "/extract-audio all"
+    s.chat = .Idle
+    act(mut s, .Ask)
+    s.chat = .Waiting { id: 3, revision: 1, since: 0 }
+    received(mut s, 3, audio_reply(["A"]))
+    assert s.review is .Idle && s.dialogue.turns[1].result is .Some(.Failed { .. })
+    assert s.rev == 1 && s.past.is_empty()
+}
+
+test "local audio checks the whole recording before linking both cuts as one reversible edit" {
+    let .Some(doc) = audio_doc() else { assert false; return }
+    let .Some(s) = audio_editor(doc) else { assert false; return }
+    assert direct(s) && send_audio(mut s, doc, "/extract-audio all")
+    let .Pending { origin, turn, steps, .. } = s.review else { assert false; return }
+    assert origin == "Local audio" && turn == .Some(1)
+    assert steps[0].contains("Skipped 1") && steps[1].contains("Stream 1 · 1 new WAV")
+    assert steps[2].contains("00:00:00:00") && steps[3].contains("00:00:03:00") && steps[3].contains("Overview.mp4")
+    assert s.work is .Idle && s.rev == 1 && s.past.is_empty()
+    act(mut s, .Decide { approve: true })
+    assert s.work is .Queued { job_turn: .Some(_), .. } && s.dialogue.turns[0].record is .Some(record) && record.outcome == .Pending
+    audio_result(mut s, mut doc, AUDIO_BATCH)
+    assert s.dialogue.turns[0].record is .Some(record) && record.outcome == .Applied
+    assert s.rev == 2 && s.project.cut.clips.len() == 5 && doc.assets.len() == 3 && s.past.len() == 1
+    let .Some(memory) = chat_context(s, .Plain) else { assert false; return }
+    assert valid_chat_context(memory) && memory.previousActions[0].changes[0].description.starts_with("Extract audio from stream 1")
+    assert !std.json.encode(memory).contains("Overview.mp4") && memory.conversation.is_empty()
+    let timeline = clawcut.compile(s.project.cut.clips, s.project.assets)
+    for i in 0..2 {
+        let video = timeline.clips[i*2].clip
+        let audio = timeline.clips[i+3].clip
+        assert video.muted && audio.linkedTo == .Some(video.id.clone()) && audio.asset == .Some("wav")
+        assert audio.track == "clipAudio" && audio.offset == video.offset && audio.start == video.start && audio.frames == video.frames
+    }
+    assert send_audio(mut s, doc, "/extract-audio all") && s.review is .Idle
+    assert s.dialogue.turns[1].result is .Some(.Answer { text, kind: .Operation }) && text.contains("2 already extracted")
+    act(mut s, .Undo)
+    assert s.dialogue.turns[0].record is .Some(record) && record.outcome == .Undone && s.project.cut.clips.len() == 3
+    assert visible_assets(s).len() == 2 && snapshot_document(s, doc).assets.len() == 2
+    act(mut s, .Redo)
+    assert s.dialogue.turns[0].record is .Some(record) && record.outcome == .Applied && s.project.cut.clips.len() == 5
+    assert visible_assets(s).len() == 3 && snapshot_document(s, doc).assets.len() == 3
+    act(mut s, .Undo)
+    assert send_audio(mut s, doc, "/extract-audio B")
+    assert s.review is .Pending { steps: second, .. } && second[1].contains("Reuse")
+    act(mut s, .Decide { approve: true })
+    audio_result(mut s, mut doc, r#"{"assets":[]}"#)
+    assert s.project.assets.len() == 3 && s.project.cut.clips[3].linkedTo == .Some("B")
+    assert !s.project.cut.clips[0].muted && s.project.cut.clips[2].muted
+}
+
+test "local audio handles failed, partial, stale and cancelled jobs without an applied turn" {
+    for mode in ["error", "partial", "cancelled", "wrong", "stopped", "stale", "review"] {
+        let .Some(doc) = audio_doc() else { assert false; return }
+        let .Some(s) = audio_editor(doc) else { assert false; return }
+        assert send_audio(mut s, doc, "/extract-audio A")
+        if mode == "review" { s.rev += 1 }
+        act(mut s, .Decide { approve: true })
+        if mode == "stale" { s.rev += 1 }
+        if mode == "stopped" {
+            act(mut s, .WorkerStopped)
+            provide { std.sys.MemFs, std.sys.Random.Fixed, std.sys.Clock.Fixed } { work_io(mut s, mut doc, ".", "") }
+        } else if mode != "review" {
+            audio_result(mut s, mut doc, match mode {
+                "partial" => r#"{"assets":[]}"#,
+                "wrong" => AUDIO_BATCH.replace("stream\":0", "stream\":1"),
+                "cancelled" => r#"{"status":"cancelled"}"#,
+                "stale" => AUDIO_BATCH.clone(),
+                _ => r#"{"error":"failed"}"#,
+            })
+        }
+        assert s.dialogue.turns[0].record is .Some(record) && record.outcome == .Stale
+        assert s.review is .Idle && s.work is .Idle && s.past.is_empty() && doc.assets.len() == 2
+        assert s.project.assets.len() == 2 && s.project.cut.clips.len() == 3 && !s.project.cut.clips[0].muted
+    }
+}
+
+test "local audio keyboard review and MCP approval have independent authority and identical targets" {
+    let .Some(doc) = audio_doc() else { assert false; return }
+    let .Some(s) = audio_editor(doc) else { assert false; return }
+    assert send_audio(mut s, doc, "Extract audio from this clip")
+    assert s.review is .Idle && s.dialogue.turns[0].result is .Some(.Answer { text, kind: .Operation }) && text.contains("Select a video")
+    assert send_audio(mut s, doc, "/extract-audio all")
+    let .Pending { steps, .. } = s.review else { assert false; return }
+    let expected = steps.clone()
+    let scene = ui.Scene.open<Action>(4096, 1120.0, 720.0)
+    let sh = ui.FakeShell {}
+    scene.prefer(.Instant)
+    let _ = scene.step_with(s, mut sh, ui.OutlineText {}, screen)
+    for control in [ReviewControl.Decline, ReviewControl.Apply, ReviewControl.Decline] {
+        scene.input_with(mut s, .Key { key: .Tab }, screen, handle)
+        let _ = scene.step_with(s, mut sh, ui.OutlineText {}, screen)
+        assert scene.focused() == review_control(control)
+    }
+    scene.input_with(mut s, .Key { key: .Enter }, screen, handle)
+    assert s.dialogue.turns[1].record is .Some(record) && record.outcome == .Dismissed
+    s.access = .Review
+    let args = r#"{"revision":1,"clipIds":["A","still","B"]}"#
+    assert submit_tool(mut s, "extract_audio", args).text.contains("pending_review")
+    assert s.review is .Pending { turn: .None, origin: "MCP", steps: mcp, .. } && mcp == expected
+    act(mut s, .Decide { approve: false })
+    s.access = .Session
+    assert !submit_tool(mut s, "extract_audio", args).error && s.review is .Idle
+    audio_result(mut s, mut doc, AUDIO_BATCH)
+    assert s.past.len() == 1 && s.past[0].turn.is_none() && s.project.cut.clips.len() == 5
+    assert s.dialogue.turns[1].record is .Some(record) && record.outcome == .Dismissed
+}
+
+test "local audio enforces project limits and rejects a model answer in place of local approval" {
+    let .Some(doc) = audio_doc() else { assert false; return }
+    let .Some(s) = audio_editor(doc) else { assert false; return }
+    s.model = "chatgpt/example"
+    s.question.set("/extract-audio A")
+    act(mut s, .Ask)
+    assert local_turn(s) && preview_context(s, draft_route(s)).is_none()
+    s.chat = .Waiting { id: 1, revision: 1, since: 0 }
+    received(mut s, 1, r#"{"answer":"Split","edits":[{"op":"split","id":"A","at":15}]}"#)
+    assert s.review is .Idle && s.past.is_empty()
+    for i in 3..500 {
+        let clip = s.project.cut.clips[1].clone()
+        clip.id = "frame-$i"
+        s.project.cut.clips.push(move clip)
+    }
+    s.question.set("/extract-audio all")
+    assert send_audio(mut s, doc, "/extract-audio all")
+    assert s.dialogue.turns[1].result is .Some(.Answer { text, kind: .Operation }) && text.contains("limits")
+    assert s.rev == 1 && s.work is .Idle && s.review is .Idle && s.past.is_empty()
+}
+
+test "local audio yields to an explicit Media reference just like the Electron composer" {
+    let .Some(doc) = audio_doc() else { assert false; return }
+    let .Some(s) = audio_editor(doc) else { assert false; return }
+    act(mut s, .Reference { event: .Drop { id: "v" } })
+    assert s.dialogue.reference == .Some("v")
+    s.question.set("Extract audio from all videos")
+    assert draft_route(s) is .Plain
+    s.question.set("/extract-audio all")
+    assert draft_route(s) is .Skill { .. }
+    act(mut s, .Reference { event: .Remove })
+    assert draft_route(s) is .Audio { .. }
+}

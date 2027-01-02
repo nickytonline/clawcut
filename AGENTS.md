@@ -24,11 +24,13 @@ the [native sample](FEATURES.md#try-the-blood-editor) from the packaged feature 
 | Native window and edits | Start in [window.blood](blood/studio/src/window.blood) and [main.blood](blood/studio/src/main.blood). Route UI, Agent and MCP edits through the same validation and undo paths. Preserve each entry point’s approval rules. |
 | Shared editing and media | `blood/src/` owns timeline math and the render plan. See `blood/preview/`, `backend/studio.py` and `backend/media.py` for preview, file operations and export. |
 | Native MCP | See [server.blood](blood/studio/src/server.blood) and [mcp.blood](blood/studio/src/mcp.blood). [Launch with `--connect`](docs/desktop.md#verify-the-native-client). Keep the printed session path private. Discover tools with `tools/list`; refresh `get_editor_state` on the same connection before each write. |
-| Native Agent | See `blood/studio/src/agent.blood`, `desktop/studio-agent.mjs` and `desktop/studio-services.mjs`. Set up [OpenShell](docs/openclaw.md#openshell-setup) and [launch with a local model](docs/desktop.md#ask-openclaw-from-the-native-panel). |
+| Native Agent | See `blood/studio/src/agent.blood` and `desktop/studio-agent.mjs`. For offline MCP previews, see `blood/studio/src/render_task.blood`. Set up [OpenShell](docs/openclaw.md#openshell-setup) and [launch with a local model](docs/desktop.md#ask-openclaw-from-the-native-panel). |
 | Electron reference | Compare `src/model.ts`, `src/Editor.tsx`, `desktop/main.mjs` and `desktop/preload.cjs`. `npm run dev:web` covers renderer layout only. For [packaged MCP](docs/editor-mcp.md), keep one editor open, use the adapter shown in **Connect an agent** and reconnect after rebuilding. |
 | Packaging | `mise exec -- npm run build` packages Electron under `release/`. `mise exec -- npm start` launches that build. Quit other editors before `mise exec -- npm run test:desktop`. |
 
 ## Verify the change
+
+For native UI work, follow the [Blood UI skill](.agents/skills/blood-ui/SKILL.md). Test the rendered control with the relevant pointer and keyboard actions. Check the intended outcome and the state that should survive, including when the person cancels or a worker finishes late.
 
 - Run the smallest relevant test first. Use `blood --frozen test` inside `blood/`. For the broker, build the engine and preview worker, then run `mise exec -- node desktop/python.mjs -m unittest tests.test_studio`.
 - After rebuilding the native window and model, run `mise exec -- node --test tests/studio-contract.mjs` for MCP compatibility and [the graphical smoke test](docs/desktop.md#verify-the-native-client) for live behavior. A matching tool schema alone cannot establish parity.

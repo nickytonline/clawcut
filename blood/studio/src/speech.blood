@@ -1,0 +1,262 @@
+namespace studio
+
+// Source timestamps are milliseconds. The edit clock is 30 frames/second.
+// Keep the same two-minute keys as the Electron cache.
+priv const CHUNK: i64 = 3600
+
+@derive(std.Json)
+priv struct TimedWord { start: i64, end: i64, text: str }
+@derive(std.Json)
+priv struct SpeechChunk { at: i64, words: Vec<TimedWord> }
+@derive(std.Json)
+priv struct SpeechCut {
+    revision: str
+    shared: bool
+    ticket: u64 = 0
+    paused: bool = false
+    sources: Vec<str>
+    audible: Vec<clawcut.Clip>
+}
+
+priv struct Recording {
+    id: str
+    path: str
+    stamp: str
+    frames: i64
+    key: str = ""
+    chunks: Vec<SpeechChunk> = []
+    failed: bool = false
+}
+
+priv struct Speech {
+    revision: str = ""
+    version: u64 = 0
+    ticket: u64 = 0
+    paused: bool = false
+    shared: bool = false
+    sources: Vec<Recording> = []
+    audible: Vec<clawcut.Clip> = []
+}
+
+priv fn speech_cut(s: Editor) -> SpeechCut {
+    let assets = visible_assets(s)
+    let plan = clawcut.compile(s.project.cut.clips, assets)
+    let ranges = Vec.new<clawcut.Clip>()
+    let order = Map.new<str,i64>()
+    for view in plan.clips {
+        let c = view.clip
+        let id = c.asset ?? continue
+        let rank = if c.track == "music" { 4i64 } else if !(view.audio ?? false) { 3i64 }
+            else if c.track == "voice" { 0i64 } else if c.track == "clipAudio" { 1i64 } else { 2i64 }
+        order.insert(id.clone(), std.num.min(rank, order.get(id) ?? 4))
+        if rank < 3 && c.start < plan.duration {
+            let clip = c.clone()
+            clip.frames = std.num.min(c.frames, plan.duration-c.start)
+            ranges.push(move clip)
+        }
+    }
+    let sources = Vec.new<str>()
+    for rank in 0..4 {
+        for item in assets {
+            if item.audio && (order.get(item.id) ?? 3) == rank.to_i64() { sources.push(item.id.clone()) }
+        }
+    }
+    SpeechCut { revision: s.version.clone(), shared: share_speech(s), sources, audible: ranges,
+        paused: manual_pause(s.transcription), ticket: speech_ticket(s.transcription) }
+}
+
+priv fn recording_identity(st: std.sys.Stat) -> str {
+    "${st.dev}:${st.inode_hi}:${st.inode}:${st.len}:${st.modified.ns}:${st.changed.ns}"
+}
+
+priv fn recording_stamp(path: str) -> str needs { std.sys.Fs } {
+    let st = std.sys.Fs.lstat(path) ?? return ""
+    if st.kind != .File || (std.sys.Fs.resolve(path) ?? "") != path { return "" }
+    recording_identity(st)
+}
+
+priv fn sync_speech(mut index: Speech, doc: Document, root: str, cut: SpeechCut) needs { std.sys.Fs } {
+    let sources = Vec.new<Recording>()
+    for id in cut.sources {
+        for asset in doc.assets {
+            if value(asset, "id") != id || !(prop(asset, "audio").as_bool() ?? false) { continue }
+            let frames = prop(asset, "frames").as_i64() ?? continue
+            let path = media_path(root, asset) ?? ""
+            let stamp = recording_stamp(path)
+            let item = Recording { id: id.clone(), frames, failed: stamp.is_empty(), stamp, path }
+            for i in 0..index.sources.len() {
+                let old = index.sources[i]
+                if old.id == id && old.frames == frames && old.path == item.path && old.stamp == item.stamp && !old.failed {
+                    item = index.sources.remove(i) ?? break
+                    break
+                }
+            }
+            sources.push(move item)
+            break
+        }
+    }
+    index = Speech { revision: cut.revision.clone(), shared: cut.shared, audible: cut.audible.clone(), sources,
+        paused: cut.paused, ticket: cut.ticket, version: index.version+1 }
+}
+
+priv fn coverage(index: Speech, clips: Vec<clawcut.Clip>) -> std.json.Value {
+    let total = 0i64
+    let done = 0i64
+    for c in clips {
+        total += c.frames
+        for src in index.sources {
+            if src.id != (c.asset ?? "") { continue }
+            for part in src.chunks {
+                let first = std.num.max(c.offset, part.at)
+                let end = std.num.min(c.offset+c.frames, part.at+CHUNK)
+                if end > first { done += end-first }
+            }
+            break
+        }
+    }
+    json("{\"total\":$total,\"done\":$done}")
+}
+
+priv fn speech_status(index: Speech, status: str) -> str {
+    let ready = 0u64
+    for item in index.sources { if item.chunks.len().to_i64() == (item.frames+CHUNK-1)/CHUNK { ready += 1 } }
+    let data = coverage(index, index.audible)
+    put(mut data, "revision", string(index.revision))
+    put(mut data, "version", std.json.Value.from_i64(index.version.to_i64()))
+    put(mut data, "shared", .Bool { value: index.shared })
+    put(mut data, "local", .Bool { value: true })
+    put(mut data, "paused", .Bool { value: index.paused })
+    put(mut data, "status", string(status))
+    put(mut data, "sources", std.json.Value.from_i64(index.sources.len().to_i64()))
+    put(mut data, "ready", std.json.Value.from_i64(ready.to_i64()))
+    "{\"ticket\":${index.ticket},\"status\":${data.encode()}}"
+}
+
+priv struct Spoken { start: i64, end: i64, frame: i64, text: str }
+
+priv fn words_for(index: Speech, clip: clawcut.Clip) -> Vec<Spoken> {
+    let out = Vec.new<Spoken>()
+    let first = clip.offset*1000
+    let last = first+clip.frames*1000
+    for src in index.sources {
+        if src.id != (clip.asset ?? "") { continue }
+        for part in src.chunks {
+            if part.at+CHUNK <= clip.offset || part.at >= clip.offset+clip.frames { continue }
+            for w in part.words {
+                // Work in thirtieths of a millisecond until the final rounding.
+                let mid = (w.start+w.end)*15
+                if mid < first || mid >= last { continue }
+                let start = (clip.start*1000+std.num.max(first, w.start*30)-first+15)/30
+                let end = (clip.start*1000+std.num.min(last, w.end*30)-first+15)/30
+                let frame = clip.start+std.num.max(0, w.start*30/1000-clip.offset)
+                if end > start { out.push(Spoken { start, end, frame, text: w.text.clone() }) }
+            }
+        }
+        break
+    }
+    move out
+}
+
+@derive(std.Json)
+pub struct Utterance {
+    assetId: str
+    @std.Json(omit_empty)
+    clipId: Option<str>
+    startMs: i64
+    endMs: i64
+    text: str
+    start: i64
+    end: i64
+    @std.Json(omit_empty)
+    matchStart: Option<i64> = .None
+    @std.Json(omit_empty)
+    matchEnd: Option<i64> = .None
+}
+
+priv fn utf16_units(text: str) -> u64 {
+    let n = 0u64
+    for c in text.chars() { n += if c > 65535 { 2u64 } else { 1u64 } }
+    n
+}
+
+// A literal match can span two display rows. It cannot cross a clip boundary
+// or a pause. Return one hit per matching word, preserving the row for context.
+priv fn phrase_rows(index: Speech, c: clawcut.Clip, needle: str, mut rows: Vec<Utterance>) {
+    let words = words_for(index, c)
+    let i = 0u64
+    while i < words.len() {
+        let start = words[i].start
+        let j = i+1
+        let chars = utf16_units(words[i].text)
+        while j < words.len() && words[j].start-words[j-1].end <= 1000 && words[j].end-start <= 6000 {
+            chars += utf16_units(words[j].text)
+            if chars > 100 { break }
+            j += 1
+        }
+        let text = ""
+        let lower = ""
+        let ends = Vec.new<u64>()
+        let lengths = Vec.new<u64>()
+        let limit = 0u64
+        for k in i..words.len() {
+            if k >= j && (needle.is_empty() || lower.len()+1 >= limit+needle.len() || words[k].start-words[k-1].end > 1000) { break }
+            text.push(words[k].text)
+            lower.push(std.text.lower(words[k].text))
+            ends.push(lower.len())
+            lengths.push(text.len())
+            if k+1 == j { limit = lower.len() }
+        }
+        let pos = 0u64
+        loop {
+            let first: Option<i64> = .None
+            let last: Option<i64> = .None
+            let end = words[j-1].end
+            let length = lengths[j-i-1]
+            if !needle.is_empty() {
+                let hit = lower.find_from(needle, pos) ?? break
+                if hit >= limit { break }
+                for k in 0..ends.len() {
+                    if first.is_none() && ends[k] > hit { first = .Some(words[i+k].frame) }
+                    if ends[k] >= hit+needle.len() {
+                        last = .Some((words[i+k].end*30+999)/1000)
+                        end = std.num.max(end, words[i+k].end)
+                        length = std.num.max(length, lengths[k])
+                        pos = ends[k]
+                        break
+                    }
+                }
+            }
+            rows.push(Utterance { assetId: c.asset.clone() ?? "", clipId: if c.id.is_empty() { .None } else { .Some(c.id.clone()) },
+                startMs: start, endMs: end, start: start*30/1000, end: (end*30+999)/1000,
+                text: text[0..length].trim().clone(), matchStart: first, matchEnd: last })
+            if needle.is_empty() { break }
+        }
+        i = j
+    }
+}
+
+priv fn read_speech(index: Speech, input: std.json.Value) -> Option<str> {
+    let asset = value(input, "assetId")
+    let clips = Vec.new<clawcut.Clip>()
+    if asset.is_empty() { clips = index.audible.clone() }
+    else {
+        for src in index.sources {
+            if src.id == asset { clips.push(clawcut.Clip { id: "", asset: .Some(asset.clone()), frames: src.frames, fade: .Null }) }
+        }
+        if clips.is_empty() { return .None }
+    }
+    let start = prop(input, "start").as_i64() ?? 0
+    let end = prop(input, "end").as_i64() ?? 9007199254740991
+    let offset = prop(input, "offset").as_u64() ?? 0
+    let needle = std.text.lower(value(input, "search").trim())
+    if needle.is_empty() && !prop(input, "search").is_null() { return .None }
+    let rows = Vec.new<Utterance>()
+    if start < end {
+        for c in clips { phrase_rows(index, c, needle, mut rows) }
+        rows.retain { row => (row.matchEnd ?? row.end) > start && (row.matchStart ?? row.start) < end }
+        rows.sort_by_key { row => row.matchStart ?? row.startMs }
+    }
+    let page = rows.slice(std.num.min(offset, rows.len()), std.num.min(offset+40, rows.len()))
+    let next = if offset+40 < rows.len() { ",\"next\":${offset+40}" } else { "" }
+    .Some("{\"revision\":\"${index.revision}\",\"version\":${index.version},\"coverage\":${coverage(index, clips).encode()},\"untrusted\":true,\"phrases\":${std.json.encode(page)}$next}")
+}

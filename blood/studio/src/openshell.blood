@@ -1,0 +1,181 @@
+namespace studio
+
+// Only the installed application and the user's environment may locate the
+// CLI. The active project never supplies a command, environment or gateway.
+priv struct OpenShell { cli: str, gateway: str, env: Vec<str> }
+
+priv fn local_gateway(raw: str) -> bool {
+    for prefix in ["https://localhost:", "https://127.0.0.1:", "http://localhost:", "http://127.0.0.1:"] {
+        if !raw.starts_with(prefix) { continue }
+        let port = raw[prefix.len()..raw.len()].clone()
+        if port.is_empty() || port.len() > 5 { return false }
+        for c in port.chars() { if c < 48 || c > 57 { return false } }
+        let n = std.num.parse_u64(port) ?? return false
+        return n > 0 && n <= 65535
+    }
+    false
+}
+
+priv fn shell_cli(base: str) -> Option<str> needs { std.sys.Fs, std.sys.Env } {
+    let configured = std.sys.Env.var_non_empty("CLAWCUT_OPENSHELL") ?? ""
+    if configured.is_empty() {
+        let file = native_path(base, ".env.local")
+        if std.sys.Fs.exists(file) ?? return .None {
+            let text = bounded_file(file, 65536) ?? return .None
+            for line in text.lines() {
+                let field = line.trim().clone()
+                if !field.starts_with("CLAWCUT_OPENSHELL=") { continue }
+                configured = field[18..field.len()].trim().clone()
+                for quote in ["\"", "'"] {
+                    if configured.len() >= 2 && configured.starts_with(quote) && configured.ends_with(quote) {
+                        configured = configured[1..configured.len()-1].clone()
+                        break
+                    }
+                }
+            }
+        }
+    }
+    let name = if configured.is_empty() { "openshell" } else { native_path(base, configured.trim()) }
+    let file = std.sys.which(name, .BinaryOnly) ?? return .None
+    .Some(std.sys.Fs.resolve(file) ?? return .None)
+}
+
+priv fn resolve_shell(root: str) -> Option<OpenShell> needs { std.sys.Fs, std.sys.Env, std.sys.Process } {
+    let gateway = std.sys.Env.var("CLAWCUT_OPENSHELL_GATEWAY") ?? "https://localhost:17670"
+    if !local_gateway(gateway) { return .None }
+    let exe = std.sys.Fs.resolve(std.sys.Process.self_path() ?? return .None) ?? return .None
+    let out = std.path.parent_in(std.path.host_flavor(), exe) ?? return .None
+    let base = std.path.parent_in(std.path.host_flavor(), out) ?? return .None
+    let cli = shell_cli(base) ?? return .None
+    // Compare directory identities as well as normalized spellings, including
+    // on case-insensitive volumes and through symlinks.
+    if !outside_project(root, cli) { return .None }
+    let env = Vec.new<str>()
+    for key in ["HOME", "PATH", "USERPROFILE", "SystemRoot", "LOCALAPPDATA", "APPDATA"] {
+        if std.sys.Env.var_non_empty(key) is .Some(text) { env.push("$key=$text") }
+    }
+    .Some(OpenShell { cli, gateway, env })
+}
+
+priv fn outside_project(root: str, cli: str) -> bool needs { std.sys.Fs } {
+    let project = std.sys.Fs.stat(root) ?? return false
+    let dir = std.path.parent_in(std.path.host_flavor(), cli) ?? return false
+    loop {
+        let info = std.sys.Fs.stat(dir) ?? return false
+        if info.dev == project.dev && info.inode == project.inode && info.inode_hi == project.inode_hi { return false }
+        if std.path.is_root_in(std.path.host_flavor(), dir) { break }
+        dir = std.path.parent_in(std.path.host_flavor(), dir) ?? return false
+    }
+    true
+}
+
+priv fn shell_command(os: OpenShell, args: Vec<str>, ms: u64) -> std.sys.Command {
+    let cmd = std.sys.command(os.cli)
+    cmd.env = .Some(os.env.clone())
+    cmd.timeout_ns = ms*1_000_000
+    add_args(mut cmd, ["--gateway-endpoint", os.gateway.clone(), "--color", "never"])
+    add_args(mut cmd, args)
+    move cmd
+}
+
+// Bound every subprocess and its output. An owner hangup aborts the current
+// operation. Deleting an already-created sandbox still runs after hangup.
+priv fn shell_run(os: OpenShell, args: Vec<str>, limit: u64, ms: u64, input: str = "", cleanup: bool = false) -> Option<str>
+    needs { std.sys.Process, std.sys.Clock, std.os.Libc, PipeInput } {
+    bounded_command(shell_command(os, args, ms), limit, ms, input, cleanup)
+}
+
+priv fn bounded_command(cmd: std.sys.Command, limit: u64, ms: u64, input: str = "", cleanup: bool = false, group: bool = false) -> Option<str>
+    needs { std.sys.Process, std.sys.Clock, std.os.Libc, PipeInput } {
+    if ms == 0 || (!cleanup && !owner_alive()) { return .None }
+    let child = std.sys.spawn_io(cmd, std.sys.SpawnOptions { stdin: .Pipe, stdout: .Capture, stderr: .Null,
+        own_group: group, reset_sigpipe: true }) ?? return .None
+    defer child.abort()
+    let timer = std.time.Timer.start()
+    if !input.is_empty() {
+        child.write_all(std.bytes.of_str(input)) catch { std.sys.IoError { .. } => return .None }
+    }
+    child.close_stdin()
+    let output = std.bytes.Bytes.new()
+    while output.len() <= limit && timer.elapsed_ms() < ms {
+        if !cleanup && !owner_alive() { return .None }
+        let n = child.read_stdout_within(mut output, 100_000_000) catch {
+            std.sys.IoError { kind, .. } => { if kind == .TimedOut { continue }; return .None }
+        }
+        if n == 0 {
+            if (child.wait_within(1_000_000_000) ?? return .None) is .Some(.Code { code: 0 }) {
+                return .Some(output.into_str() ?? return .None)
+            }
+            return .None
+        }
+    }
+    .None
+}
+
+priv fn delete_sandbox(os: OpenShell, name: str) needs { std.sys.Process, std.sys.Clock, std.os.Libc, PipeInput } {
+    let _ = shell_run(os, ["sandbox", "delete", name.clone()], 65536, 15000, "", true)
+}
+
+// JSON object order is immaterial; policy rule order and every value matter.
+// Call only after rejecting duplicate keys.
+priv fn same_policy(actual: std.json.Value, expected: std.json.Value) -> bool {
+    if actual is .Object { keys, values } {
+        if !expected.is_object() || keys.len() != expected.len() { return false }
+        for i in 0..keys.len() {
+            if !same_policy(values[i], expected.get(keys[i]) ?? return false) { return false }
+        }
+        return true
+    }
+    if actual is .List { items } {
+        let .List { items: other } = expected else { return false }
+        if items.len() != other.len() { return false }
+        for i in 0..items.len() { if !same_policy(items[i], other[i]) { return false } }
+        return true
+    }
+    actual == expected
+}
+
+priv fn effective_policy(raw: str, expected: std.json.Value, offline: bool = false, agent: bool = false) -> bool {
+    let reply = json(raw)
+    if !unique_keys(reply) || value(reply, "scope") != "sandbox" || value(reply, "policy_source") != "sandbox" ||
+        value(reply, "status") != "effective" { return false }
+    let policy = prop(reply, "policy")
+    let fs = prop(policy, "filesystem_policy")
+    let process = prop(policy, "process")
+    if value(prop(policy, "landlock"), "compatibility") != "hard_requirement" ||
+        value(process, "run_as_user") != "1000" || value(process, "run_as_group") != "1000" ||
+        prop(fs, "include_workdir").as_bool() != .Some(false) { return false }
+    // OpenShell 0.1.12 adds /lib, /var/log and /tmp to its effective policy.
+    for field in ["read_only", "read_write"] {
+        let dirs = std.json.decode<Vec<str>>(prop(fs, field).encode()) ?? return false
+        for dir in dirs {
+            if field == "read_write" {
+                if dir != "/sandbox" && dir != "/dev/null" && dir != "/tmp" { return false }
+            } else {
+                match dir {
+                    "/usr" | "/etc" | "/dev/urandom" | "/lib" | "/var/log" => {},
+                    "/proc" => { if offline { return false } },
+                    "/clip.z" | "/sys/fs/cgroup/cpu.max" | "/sys/fs/cgroup/memory.max" |
+                    "/sys/fs/cgroup/memory.swap.max" | "/sys/fs/cgroup/memory.events" |
+                    "/sys/fs/cgroup/memory.stat" | "/sys/fs/cgroup/pids.max" |
+                    "/sys/fs/cgroup/pids.events" => { if !offline { return false } },
+                    _ => return false,
+                }
+            }
+        }
+    }
+    if offline || agent { return (try policy.get("network_policies")).is_err() || same_policy(prop(policy, "network_policies"), json("{}")) }
+    same_policy(prop(policy, "network_policies"), expected)
+}
+
+test "OpenShell gateway stays local and policy verification rejects widened or duplicated rules" {
+    assert local_gateway("https://localhost:17670") && local_gateway("http://127.0.0.1:9")
+    for url in ["https://localhost:1/a", "https://localhost:2@x.org", "https://gateway.org:9", "https://localhost:65536"] {
+        assert !local_gateway(url)
+    }
+    let expected = json(r#"{"host":"example.org","allowed_ips":["1.0.0.0/8"]}"#)
+    assert same_policy(json(r#"{"allowed_ips":["1.0.0.0/8"],"host":"example.org"}"#), expected)
+    assert !same_policy(json(r#"{"host":"example.org","allowed_ips":["0.0.0.0/0"]}"#), expected)
+    assert !same_policy(json(r#"{"host":"example.org"}"#), expected)
+    assert !unique_keys(json(r#"{"host":"example.org","host":"example.org"}"#))
+}

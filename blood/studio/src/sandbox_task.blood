@@ -1,0 +1,71 @@
+namespace studio
+
+// One job owns the private task folder and pipe until exit. A timeout,
+// cancellation, revoked web grant or shutdown closes stdin so the child
+// can delete its sandbox. Never publish a cancelled or superseded result.
+@derive(Copy, std.Eq)
+priv enum SandboxKind { Web, Render }
+priv enum SandboxProcess {
+    Idle
+    Running { kind: SandboxKind, id: str, since: u64, checked: u64, sites: Option<str>, child: std.sys.IoChild }
+}
+
+priv fn start_sandbox(b: Broker, job: std.json.Value, kind: SandboxKind, temp: str) -> Option<std.sys.IoChild>
+    needs { std.sys.Fs, std.sys.Process } {
+    let task = match kind {
+        .Web => std.json.encode(WebTask { root: b.root.clone(), files: b.permissions.clone() ?? return .None,
+            // Only the private editor envelope can carry an Agent approval.
+            // MCP arguments are always nested under input.
+            agent: if prop(job, "agent").is_null() { .None }
+                else { .Some(std.json.decode<AgentGet>(prop(job, "agent").encode()) ?? return .None) },
+            op: value(job, "op"), input: prop(job, "input") }),
+        .Render => {
+            cleanup_tree("${b.session}/draft")
+            let data = job.clone()
+            put(mut data, "root", string(b.root))
+            data.encode()
+        },
+    }
+    if !private_dir(temp) || !write("$temp/task", task) { return .None }
+    let cmd = std.sys.command(std.sys.Process.self_path() ?? return .None)
+    add_args(mut cmd, [if kind == .Web { "--web-task" } else { "--render-task" }, temp.clone()])
+    .Some(std.sys.spawn_io(cmd, std.sys.SpawnOptions { stdin: .Pipe, stdout: .Null, stderr: .Null,
+        own_group: false, reset_sigpipe: true }) ?? return .None)
+}
+
+priv fn stop_sandbox(move child: std.sys.IoChild) needs { std.sys.Process } {
+    child.close_stdin()
+    let _ = child.wait_within(22_000_000_000) ?? .None
+    child.abort()
+}
+
+priv fn sandbox_io(b: Broker, move state: SandboxProcess) -> SandboxProcess
+    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock } {
+    let .Running { kind, id, since, checked, sites, child } = move state else { return .Idle }
+    let temp = "${b.session}/sandbox"
+    let exit = child.try_wait() ?? .Some(.Unknown)
+    let now = std.sys.Clock.now()
+    if exit.is_none() && now-checked < 200_000_000 { return .Running { kind, id, since, checked, sites, child: move child } }
+    let expired = now-since >= 280_000_000_000
+    let cancelled = std.sys.Fs.exists("${b.session}/stop-$id") ?? true
+    let current = if kind == .Render { true } else if studio_home() is .Some(home) && b.permissions is .Some(files) {
+        network_files(b.root, home) == b.permissions && (sites.is_none() || site_stamp(home, files) == sites)
+    } else { false }
+    if exit.is_none() && current && !expired && !cancelled {
+        return .Running { kind, id, since, checked: now, sites, child: move child }
+    }
+    stop_sandbox(move child)
+    let failed = if kind == .Render { RENDER_FAILED } else { web_error("Could not complete the OpenShell web request.") }
+    let reply = if cancelled { r#"{"status":"cancelled"}"# } else if !current { POLICY_CHANGED }
+        else if expired { web_error("OpenShell request timed out.") }
+        else if exit is .Some(.Code { code: 0 }) { bounded_file("$temp/result", 11534336) ?? failed.clone() }
+        else { failed.clone() }
+    if kind == .Render && prop(json(reply), "files").is_array() {
+        // Only encoded, verified MP4s survive until review. Publish the
+        // whole draft at once, outside the project and its asset library.
+        if !(try std.sys.Fs.rename("$temp/media", "${b.session}/draft")).is_ok() { reply = RENDER_FAILED }
+    }
+    cleanup_tree(temp)
+    let _ = write("${b.session}/done-$id", reply)
+    .Idle
+}

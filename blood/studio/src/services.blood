@@ -10,13 +10,17 @@ priv fn domain(name: str) -> str {
         "import_web_asset" => "download",
         "propose_composition" => "scene",
         "propose_clip_edit" => "effect",
+        "preview_animation" => "animation",
         "web_search" => "search",
         "allow_domain" => "grant",
         _ => "",
     }
 }
 
-priv fn service_job(s: Editor, doc: Document, call: Call) -> str {
+priv fn speech_tool(name: str) -> bool { name == "get_transcript" || name == "seek_to_speech" }
+priv fn web_operation(op: str) -> bool { op == "search" || op == "document" || op == "discover" || op == "download" }
+
+priv fn service_job(s: Editor, doc: Document, call: Call, source: Option<JobTurn> = .None) -> str {
     let op = domain(call.name)
     let args = call.arguments.clone() ?? json("{}")
     let input = json("{}")
@@ -27,91 +31,108 @@ priv fn service_job(s: Editor, doc: Document, call: Call) -> str {
     put(mut job, "op", string(op))
     put(mut job, "revision", string(s.version))
     put(mut job, "input", input)
-    if op == "effect" || op == "scene" {
+    if creative(call.name) {
         put(mut job, "limits", json("{\"fileMiB\":${s.file_mib},\"memoryMiB\":${s.memory_mib}}"))
-        put(mut job, "project", json(std.json.encode(snapshot_document(s, doc))))
+        if op == "scene" && source.is_some() {
+            // The built-in creative route cannot read any source asset.
+            // Even its local render task receives just a blank canvas.
+            let canvas = Document { name: "Draft", version: 1, assets: [],
+                cut: clawcut.Cut { portrait: s.project.cut.portrait, clips: [], notes: [], markers: [], cards: .None } }
+            put(mut job, "project", json(std.json.encode(canvas)))
+        } else { put(mut job, "project", json(std.json.encode(snapshot_document(s, doc)))) }
     }
     job.encode()
-}
-
-priv fn service_start() -> Option<std.sys.PipeChild> needs { std.sys.Env, std.sys.Process } {
-    let script = std.sys.Env.var("CLAWCUT_SERVICES") ?? return .None
-    std.sys.Process.ignore_sigpipe()
-    let cmd = std.sys.command("node")
-    cmd.stdout = .Null
-    cmd.stderr = .Inherit
-    std.sys.arg(mut cmd, script)
-    .Some(std.sys.spawn_stdin(cmd) ?? return .None)
 }
 
 priv struct Sync {
     version: str = ""
     shared: bool = false
     last: str = ""
-    theme: str = ""
+    ticket: u64 = 0
 }
 
-priv fn sync(mut s: Editor, doc: Document, dir: str, mut previous: Sync, mut host: Option<std.sys.PipeChild>)
-    needs { std.sys.Fs, std.sys.Random, std.sys.Process } {
-    if s.version_rev != s.rev {
-        let uid = std.Uuid.v4() ?? return
+priv fn speech_report(mut s: Editor, report: std.json.Value) {
+    if s.worker != .Running || s.transcription is .Failed { .. } { return }
+    if s.transcription is .Sending { expires, .. } && s.diagnostics.now >= expires { return }
+    let ticket = speech_ticket(s.transcription)
+    let status = prop(report, "status")
+    if prop(report, "ticket").as_u64() != .Some(ticket) || value(status, "revision") != s.version ||
+        s.version_rev != s.rev || prop(status, "shared").as_bool() != .Some(share_speech(s)) { return }
+    let paused = prop(status, "paused").as_bool() ?? return
+    if paused != manual_pause(s.transcription) { return }
+    let version = prop(status, "version").as_u64() ?? return
+    if version == 0 || version < (prop(s.speech, "version").as_u64() ?? 0) { return }
+    if s.popup is .Tool { tool: .Speech } && prop(status, "version").as_u64() != prop(s.speech, "version").as_u64() {
+        request_phrases(mut s)
+    }
+    s.transcription = .Ready { ticket, paused }
+    s.speech = status.clone()
+}
+
+priv fn sync(mut s: Editor, rt: Runtime, mut previous: Sync) -> bool needs { std.sys.Fs, std.sys.Random } {
+    let dir = rt.session
+    if s.version.is_empty() || s.version_rev != s.rev {
+        let uid = std.Uuid.v4() ?? return false
         s.version = uid.text()
         s.version_rev = s.rev
     }
-    if previous.theme != s.theme && write("$dir/theme", s.theme) { previous.theme = s.theme.clone() }
-    let updated = s.version != previous.version || previous.shared != s.share_speech
+    let shared = share_speech(s)
+    let ticket = speech_ticket(s.transcription)
+    let updated = s.version != previous.version || previous.shared != shared || ticket != previous.ticket
     if updated {
-        previous.version = s.version.clone()
-        previous.shared = s.share_speech
-        s.speech = json("{\"revision\":\"${s.version}\",\"version\":0,\"status\":\"unavailable\",\"shared\":${s.share_speech},\"local\":true,\"paused\":false,\"sources\":0,\"ready\":0}")
+        if value(s.speech, "revision") != s.version || prop(s.speech, "shared").as_bool() != .Some(shared) {
+            s.speech = json("{\"revision\":\"${s.version}\",\"version\":0,\"status\":\"checking\",\"shared\":$shared,\"local\":true,\"paused\":${manual_pause(s.transcription)},\"sources\":0,\"ready\":0}")
+            if s.popup is .Tool { tool: .Speech } { request_phrases(mut s) }
+        }
+        if write("$dir/speech-sync", std.json.encode(speech_cut(s))) {
+            previous.version = s.version.clone()
+            previous.shared = shared
+            previous.ticket = ticket
+        }
     }
-    if move host is .Some(child) {
-        if updated {
-            let id = s.version.clone()
-            let project = std.json.encode(snapshot_document(s, doc))
-            let job = "{\"op\":\"sync\",\"revision\":\"${s.version}\",\"shared\":${s.share_speech},\"project\":$project}"
-            if !write("$dir/domain-$id", job) || !signal(mut child, id) { s.services = false }
-        }
-        if !s.signal_id.is_empty() {
-            if !signal(mut child, s.signal_id) {
-                s.services = false
-                let _ = write("$dir/done-${s.signal_id}", r#"{"error":"Service unavailable."}"#)
-            }
-            s.signal_id = ""
-        }
-        if move take("$dir/coverage") is .Some(raw) {
-            let status = json(raw)
-            if value(status, "revision") == s.version && (prop(status, "shared").as_bool() ?? false) == s.share_speech {
-                s.speech = move status
-            }
-        }
-        host = .Some(move child)
-    } else { host = .None }
+    let report = (try std.sys.Fs.rename("$dir/coverage", "$dir/coverage-read")).is_ok()
+    if report {
+        speech_report(mut s, json(take("$dir/coverage-read") ?? ""))
+    }
+    if !s.connected { return report || updated }
     let status = s.speech.clone()
     put(mut status, "uri", string("clawcut://project/${s.scope}/transcript"))
     let body = status.encode()
     if body != previous.last && write("$dir/status", body) { previous.last = move body }
+    report || updated
 }
 
 priv fn prepare_service(mut s: Editor, call: Call, raw: std.json.Value) -> Reply {
-    if call.name == "get_transcript" || call.name == "seek_to_speech" {
-        if !s.share_speech {
-            return result("To find spoken words, choose Project Settings → Transcript access → Allow. This shares speech from this project, including unused takes, with all local MCP clients.", true)
+    if speech_tool(call.name) {
+        if !share_speech(s) {
+            return result("To find spoken words, choose MCP → Access → This project → Allow. This shares speech from this project, including unused takes, with all local MCP clients.", true)
         }
         if value(s.speech, "revision") != s.version { return result("Transcript is not ready.", true) }
+        return queue_job(mut s, call)
     }
-    if !s.services { return result("Project services unavailable. Build the local model files and restart.", true) }
-    if call.name == "allow_domain" && !s.direct {
+    if domain(call.name) == "skills" { return queue_job(mut s, call) }
+    if call.name == "allow_domain" {
+        if !public_host(value(raw, "host")) { return result("Choose a public domain without a path or port.", true) }
+        if direct(s) { return queue_job(mut s, call) }
         let rule = if prop(raw, "includeSubdomains").as_bool() ?? false { " and its subdomains" } else { "" }
         return review_command(mut s, call, ["Allow read-only HTTPS access to ${value(raw, "host")}$rule in OpenShell"])
     }
+    if !web_operation(domain(call.name)) { return result("Unknown project service.", true) }
     queue_job(mut s, call)
 }
 
 priv fn finish_service(mut s: Editor, call: Call, data: std.json.Value) -> Reply {
     let raw = call.arguments.clone() ?? json("{}")
+    if speech_tool(call.name) && (!share_speech(s) || value(raw, "revision") != s.version || s.version_rev != s.rev) {
+        return result("Transcript access changed. Refresh the current project.", true)
+    }
     if !prop(data, "error").is_null() { return result(value(data, "error"), true) }
-    if domain(call.name) == "skills" { return skills(mut s, call, data) }
+    if domain(call.name) == "skills" {
+        if call.name == "propose_skill" && (value(raw, "revision") != s.version || s.version_rev != s.rev) {
+            return result("The project changed. Refresh the timeline before applying the skill.", true)
+        }
+        return skills(mut s, call, data)
+    }
     if call.name == "seek_to_speech" && prop(data, "frame").is_number() {
         let frame = prop(data, "frame").as_i64() ?? -1
         let args = json("{\"action\":\"seek\",\"frame\":$frame,\"revision\":\"${s.version}\"}")
@@ -123,13 +144,20 @@ priv fn finish_service(mut s: Editor, call: Call, data: std.json.Value) -> Reply
         return result(info.encode())
     }
     if call.name == "import_web_asset" {
-        let args = json("{}")
-        put(mut args, "revision", prop(raw, "revision"))
-        put(mut args, "name", prop(data, "name"))
-        put(mut args, "data", prop(data, "data"))
-        let name = if prop(data, "extension").is_null() { "import_image" } else { "import_media" }
-        if !conforms(args, json(specification(name))) { return result("Unsupported web asset.", true) }
-        return prepare_job(mut s, Call { name: name.clone(), arguments: .Some(args.clone()) }, args)
+        if value(raw, "revision") != s.version || s.version_rev != s.rev {
+            return result("The project changed. Refresh the timeline before importing.", true)
+        }
+        return review_download(mut s, data, .None)
     }
     result(data.encode())
+}
+
+priv fn review_download(mut s: Editor, data: std.json.Value, turn: Option<u64>) -> Reply {
+    let args = json("{}")
+    put(mut args, "revision", string(s.version))
+    put(mut args, "name", prop(data, "name"))
+    put(mut args, "data", prop(data, "data"))
+    let name = if prop(data, "extension").is_null() { "import_image" } else { "import_media" }
+    if !conforms(args, json(specification(name))) { return result("Unsupported web asset.", true) }
+    prepare_job(mut s, Call { name: name.clone(), arguments: .Some(args.clone()) }, args, turn)
 }

@@ -1,0 +1,136 @@
+namespace studio
+
+test "subscription identities and catalogs cannot select local, API or cross-provider routes" {
+    assert valid_choice("@chatgpt/gpt-5.6") && valid_choice("@copilot/claude-3.5")
+    assert !subscription_model(.OpenAI, API_MODEL) && subscription_list(.OpenAI, "[]").is_none()
+    for bad in ["@openai/", "@openai/gpt-4.1-mini", "@chatgpt/", "@copilot/", "@chatgpt/claude", "@copilot/-model",
+        "@copilot/gpt/cloud", "@copilot/embedding-1", "@copilot/a\nb", "@chatgpt/gpt-x\n", "@other/gpt-5"] {
+        assert !valid_choice(bad)
+    }
+    let .Some(rows) = subscription_list(.Copilot, r#"["gpt-5","Claude_2"]"#) else { assert false; return }
+    assert rows.len() == 2 && rows[0] == "@copilot/gpt-5" && rows[1] == "@copilot/Claude_2"
+    assert subscription_list(.ChatGPT, r#"["gpt-5","Claude_2"]"#).is_none()
+    assert subscription_list(.ChatGPT, r#"["gpt-5","gpt-5"]"#).is_none()
+    let result = json(r#"{"profiles":[{"provider":"openai","type":"oauth","id":"openai:clawcut"}]}"#)
+    assert signed_in(.ChatGPT, result) && !signed_in(.Copilot, result)
+    assert !signed_in(.ChatGPT, json(r#"{"profiles":[{"provider":"openai","type":"api-key","id":"openai:clawcut"}]}"#))
+    let response = json(r#"{"ok":true,"capability":"model.run","transport":"local","provider":"openai","model":"gpt-5","outputs":[{"text":"answer"}]}"#)
+    assert subscription_output("@chatgpt/gpt-5", response) == .Some("answer")
+    assert subscription_output("@copilot/gpt-5", response).is_none()
+    assert subscription_output("@chatgpt/gpt-4", response).is_none()
+    put(mut response, "transport", string("agent"))
+    assert subscription_output("@chatgpt/gpt-5", response).is_none()
+}
+
+test "subscription model choice requires separate consent, keeps the draft and ignores stale catalogs" {
+    let .Some(s) = example() else { assert false; return }
+    s.panel = .Chat
+    s.model = "local"
+    s.question.set("Can you summarize the cut?")
+    s.composer = loaded_skills([])
+    act(mut s, .Setup { event: .Agent })
+    let old = s.sequence
+    models_event(mut s, .Browse { plan: .ChatGPT })
+    let account = s.sequence
+    finish_models(mut s, old, r#"["local"]"#)
+    assert s.models is .Checking { .. } && s.provider_tab == .ChatGPT
+    finish_models(mut s, account, r#"["@chatgpt/gpt-5"]"#)
+    models_event(mut s, .Choose { name: "@copilot/gpt-5" })
+    assert s.models is .Ready { .. } && s.model == "local"
+    models_event(mut s, .Choose { name: "@chatgpt/gpt-5" })
+    assert s.models is .Consent { .. } && s.model == "local"
+    models_event(mut s, .Keep)
+    models_event(mut s, .Confirm)
+    assert s.models is .Ready { .. } && s.model == "local"
+    models_event(mut s, .Choose { name: "@chatgpt/gpt-5" })
+    act(mut s, .Dismiss)
+    assert s.provider_tab == .Ollama && s.model == "local" && s.models is .Checking { .. }
+    finish_models(mut s, s.sequence, r#"["local"]"#)
+    assert can_submit(s, .Plain) && s.dialogue.turns.is_empty()
+    act(mut s, .Setup { event: .Agent })
+    models_event(mut s, .Browse { plan: .Copilot })
+    finish_models(mut s, s.sequence, r#"["@copilot/gpt-5"]"#)
+    models_event(mut s, .Choose { name: "@copilot/gpt-5" })
+    models_event(mut s, .Confirm)
+    assert s.models is .Saving { name: "@copilot/gpt-5", .. } && s.model == "local"
+    assert s.question.value == "Can you summarize the cut?" && s.rev == 1 && s.dialogue.turns.is_empty()
+}
+
+test "subscription configuration limits the provider and rejects fallback profiles" {
+    let config = json(r#"{"plugins":{"allow":["openai"]},"auth":{"order":{"openai":["openai:clawcut"]}}}"#)
+    assert provider_config(.ChatGPT, config) && !provider_config(.Copilot, config)
+    put(mut config, "auth", json(r#"{"order":{"openai":["openai:clawcut","openai:other"]}}"#))
+    assert !provider_config(.ChatGPT, config)
+}
+
+test "connection attempts use fresh results, survive provider tabs and stop after ten minutes" {
+    let .Some(s) = example() else { assert false; return }
+    s.setup.terminal = true
+    s.model = "offline"
+    s.question.set("How many clips?")
+    act(mut s, .Setup { event: .Agent })
+    models_event(mut s, .Browse { plan: .ChatGPT })
+    finish_models(mut s, s.sequence, "")
+    models_event(mut s, .Link { event: .OpenTerminal })
+    assert link_state(s, .ChatGPT) == .Idle
+    models_event(mut s, .Link { event: .Connect })
+    assert link_state(s, .ChatGPT) == .Confirm
+    models_event(mut s, .Link { event: .Cancel })
+    assert link_state(s, .ChatGPT) == .Idle
+    models_event(mut s, .Link { event: .Connect })
+    models_event(mut s, .Link { event: .OpenTerminal })
+    assert link_state(s, .ChatGPT) == .Opening { recheck: false }
+    let pending = LinkState.Waiting { since: 100, deadline: 600000, next: 1000, recheck: false }
+    set_link(mut s, .ChatGPT, pending)
+    assert link_result(pending, 1000, 99, "connected") is .Waiting { .. }
+    assert link_result(pending, 1000, 100, "connected") == .Connected
+    assert link_result(pending, 1000, 100, "failed") == .Failed
+    assert link_result(pending, 1000, 100, "certificate") == .Certificate
+    assert link_result(pending, 600000, 100, "connected") == .TimedOut
+    models_event(mut s, .Link { event: .Connect })
+    assert link_state(s, .ChatGPT) == pending
+    models_event(mut s, .Browse { plan: .Copilot })
+    finish_models(mut s, s.sequence, "")
+    models_event(mut s, .Link { event: .Connect })
+    assert link_state(s, .Copilot) == .Confirm && link_state(s, .ChatGPT) == pending
+    models_event(mut s, .Browse { plan: .ChatGPT })
+    models_event(mut s, .Link { event: .StopWaiting })
+    assert link_state(s, .ChatGPT) == .Stopped
+    assert !can_sign_out(s.models)
+    assert link_result(link_state(s, .ChatGPT), 2000, 150, "connected") == .Stopped
+    set_link(mut s, .Copilot, pending)
+    act(mut s, .Dismiss)
+    assert link_state(s, .ChatGPT) == .Idle && link_state(s, .Copilot) == .Idle
+    assert s.model == "offline" && s.question.value == "How many clips?" && s.chat is .Idle
+}
+
+test "subscription sign-out keeps the selected provider and cancels only its own pending request" {
+    let .Some(s) = example() else { assert false; return }
+    s.sharing = .Ready { prefs: SharingPrefs { key: "test", direct: true, project: false } }
+    s.model = "@copilot/gpt-5"
+    s.provider_tab = .Copilot
+    s.models = .Ready { names: [s.model.clone()] }
+    s.composer = loaded_skills([])
+    s.question.set("Switch this cut to portrait")
+    act(mut s, .Ask)
+    let .Queued { id, .. } = s.chat else { assert false; return }
+    s.chat = .Waiting { id, revision: 1, since: 0 }
+    act(mut s, .Setup { event: .Agent })
+    finish_models(mut s, s.sequence, "unknown\n")
+    assert s.models is .UnknownAccount
+    models_event(mut s, .Link { event: .StopAndSignOut })
+    assert link_state(s, .Copilot) == .Idle
+    models_event(mut s, .Link { event: .SignOut })
+    assert link_state(s, .Copilot) == .ConfirmRemoval && s.chat is .Waiting { .. }
+    models_event(mut s, .Link { event: .Cancel })
+    assert link_state(s, .Copilot) == .Idle && s.chat is .Waiting { .. }
+    models_event(mut s, .Link { event: .SignOut })
+    models_event(mut s, .Link { event: .StopAndSignOut })
+    assert link_state(s, .Copilot) == .Removing && s.chat is .Cancelling { .. }
+    models_event(mut s, .Browse { plan: .ChatGPT })
+    act(mut s, .Dismiss)
+    assert s.popup is .Settings { .. } && s.provider_tab == .Copilot
+    received(mut s, id, r#"{"answer":"late","edits":[{"op":"portrait","portrait":true}]}"#)
+    assert s.review is .Idle && s.question.value == "Switch this cut to portrait" && s.model == "@copilot/gpt-5"
+    assert link_state(s, .ChatGPT) == .Idle && !model_ready(s)
+}

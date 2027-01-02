@@ -4,11 +4,12 @@ namespace studio
 // decision in this window, on the exact revision the person inspected.
 pub enum Review {
     Idle
-    Pending { origin: str, revision: i64, cut: clawcut.Cut, steps: Vec<str>, command: Option<Call>, batch: Option<Batch> }
+    Pending { origin: str, turn: Option<u64>, revision: i64, cut: clawcut.Cut, steps: Vec<str>, command: Option<Call>, preview: Option<ClipPreview>, batch: Option<Batch> }
 }
 
-pub fn decide(mut s: Editor, approve: bool) {
-    let .Pending { revision, cut, origin, command, batch, .. } = s.review else { return }
+pub fn decide(mut s: Editor, approve: bool, replace_scenes: bool = false) {
+    if replace_scenes && (!approve || !scene_review(s)) { return }
+    let .Pending { revision, cut, origin, command, batch, turn, .. } = s.review else { return }
     if approve && revision == s.rev {
         if batch is .Some(b) {
             if b.phase != .Reviewing || !b.status.withinLimit || b.status.included == 0 { return }
@@ -16,54 +17,139 @@ pub fn decide(mut s: Editor, approve: bool) {
     }
     if !(s.audition is .Idle) { s.playback = .Paused; s.audition = .Idle }
     if !approve || revision != s.rev {
+        record_event(mut s.diagnostics, if revision == s.rev { .Declined } else { .Invalidated }, turn)
+        record_decision(mut s.dialogue, turn, if revision == s.rev { .Decline } else { .Invalidate })
+        if command is .Some(call) && call.name == "install_preview" { s.watch = "discard" }
+        let external = turn.is_none()
         s.review = .Idle
         s.status = if revision != s.rev { "Project changed. Request a new proposal." } else { "Declined proposal" }
-        s.activity = s.status.clone()
+        if external { s.activity = s.status.clone() }
         return
     }
     if command is .Some(call) {
         let accepted = call.clone()
+        let job_turn: Option<JobTurn> = .None
+        if turn is .Some(id) {
+            job_turn = .Some(JobTurn { id, revision })
+            if (creative(call.name) || call.name == "install_preview") &&
+                (!current_render(s, job_turn, call.arguments ?? .Null) || s.worker == .Stopped) {
+                s.status = "This preview is unavailable. Decline and ask again."
+                return
+            }
+            if scene_review(s) {
+                let args = accepted.arguments.clone() ?? return
+                let count = prop(args, "scenes").len()
+                if !replace_scenes && !append_available(s) {
+                    s.status = "Make room before appending scenes."
+                    return
+                }
+                if replace_scenes {
+                    put(mut args, "replace", .Bool { value: true })
+                    accepted.arguments = .Some(move args)
+                    let i = s.dialogue.turns.len()-1
+                    let description = "Replace the timeline with $count generated clips"
+                    s.dialogue.turns[i].record = .Some(EditRecord { changes: [description.clone()],
+                        summary: [ChangeSummary { description }] })
+                }
+            }
+        }
+        if accepted.name == "install_preview" { s.watch = "stop" }
         s.review = .Idle
-        let reply = execute(mut s, accepted)
-        if reply.error { s.status = reply.text.clone() }
-        else { s.activity = "Approved   /   ${accepted.name}" }
+        // The command may supply a more specific result, such as an edit or error.
+        if accepted.name == "request_action" { s.status = "MCP request approved" }
+        let reply = execute(mut s, accepted, job_turn)
+        if reply.error { fail_turn_job(mut s, job_turn, reply.text); s.status = reply.text.clone() }
+        else if job_turn.is_none() { s.activity = "Approved   /   ${accepted.name}" }
         return
     }
     let subject = "Applied $origin proposal"
     let next = cut.clone()
     s.review = .Idle
-    remember(mut s)
+    record_event(mut s.diagnostics, .Approved, turn)
+    record_decision(mut s.dialogue, turn, .Apply)
+    remember(mut s, turn)
     changed(mut s, move next, subject)
     s.activity = "Approved   /   r${s.rev}"
 }
 
 pub fn review_dialog(mut v: ui.View<Action>, s: Editor) {
-    let .Pending { origin, revision, cut, steps, command, batch } = s.review else { return }
+    let .Pending { origin, revision, cut, steps, command, preview, batch, .. } = s.review else { return }
+    let audio = command is .Some(call) && call.name == "extract_audio"
+    let animation = command is .Some(call) && !value(call.arguments ?? .Null, "stillId").is_empty()
+    let scenes = scene_review(s)
+    let refine = visual_review(s) && s.question.value.is_empty()
     let frames = clawcut.plan(cut.clips, s.project.assets).duration
     v.button_box("shade", "Review in progress", .Fill, .Fill,
         v.style(ui.Style { bg: .Some(ui.Color.from_rgb(TEXT, 0.36)), color: color(TRANSPARENT) }), .Dismiss)
     if batch is .Some(b) { pause_dialog(mut v, s, b); return }
     v.key(.Escape, ui.Mods {}, .Decide { approve: false })
+    let assembly = preview is .Some(ClipPreview { change: .Sequence, .. })
+    let width = if preview.is_some() || scenes { 680.0 } else { 540.0 }
     v.col("review", ui.Box { h: .Fill, align: .Center, justify: .Center }) { mut v =>
-        v.col("paper", ui.Box { w: fixed(540.0), h: fixed(420.0), pad: ui.Insets.all(22.0),
+        v.col("paper", ui.Box { w: fixed(width), h: fixed(if assembly { std.num.min(v.height()-20.0, 540.0) } else { 420.0 }), pad: ui.Insets.all(22.0),
             gap: 14.0, style: paint(mut v, s, WHITE, 12.0, LINE) }) { mut v =>
-            label(mut v, s, "Review $origin changes", 18.0, 2)
-            label(mut v, s, "Revision $revision    ·    ${duration(s)} → $frames frames    ·    ${s.project.cut.clips.len()} → ${cut.clips.len()} clips", 13.0, 1, DIM)
+            v.describe_dialog()
+            let title = if failure_info(s).is_some() { "Preview failed" } else if animation { "Review animation" }
+                else if scenes { "Review generated scenes" } else if visual_review(s) { "Review visual edit" }
+                else if assembly { "Review sequence   ·   $origin" } else if audio { "Review audio extraction" } else if preview.is_none() { "Review $origin changes" }
+                else if preview is .Some(ClipPreview { change: .Opening, .. }) { "Review opening hold" }
+                else if origin == "local asset" { "Review local asset" }
+                else if origin == "local trim" { "Review local trim" } else { "Review trim   ·   $origin" }
+            label(mut v, s, title, 18.0, 2)
+            if keyboard_review(s) {
+                v.key(.Tab, ui.Mods {}, .ReviewFocus { control: first_review_control(s) })
+                v.key(.Tab, ui.Mods { shift: true }, .ReviewFocus { control: last_review_control(s) })
+            }
+            if scenes && command is .Some(call) {
+                let args = call.arguments ?? .Null
+                let count = prop(args, "scenes").len()
+                let length = 0i64
+                for i in 0..count { length += prop(prop(args,"scenes").at(i) ?? .Null,"frames").as_i64() ?? 0 }
+                let sound = if prop(args,"audio").as_bool() ?? false { "Additional sound" } else { "No additional sound" }
+                label(mut v, s, "$count new clips   ·   ${duration_label(length)}   ·   30 fps   ·   $sound", 13.0, 1, DIM)
+            } else if audio {
+                label(mut v, s, "$origin    ·    Clip audio    ·    Undo restores the whole cut.", 13.0, 1, DIM)
+            } else {
+                label(mut v, s, "Revision $revision    ·    ${duration(s)} → $frames frames    ·    ${s.project.cut.clips.len()} → ${cut.clips.len()} clips", 13.0, 1, DIM)
+            }
             line(mut v, s, "before")
-            v.scroll("steps", ui.Box { h: .Fill, gap: 10.0 }) { mut v =>
-                let style = v.style(ui.Style { font: face(13.0, 0), color: ink(s, TEXT) })
-                for i in 0..steps.len() { v.item_styled(i, "${i+1}.   ${steps[i]}", style) }
+            if preview is .Some(detail) {
+                clip_details(mut v, s, cut, detail)
+            }
+            if assembly || preview.is_none() {
+                v.scroll("steps", ui.Box { h: .Fill, gap: 10.0 }) { mut v =>
+                    let style = v.style(ui.Style { font: face(13.0, 0), color: ink(s, TEXT) })
+                    for i in 0..steps.len() {
+                        if audio && i == 2 { label(mut v, s, "Video clips", 13.0, 2) }
+                        v.item_styled(i, if audio || scenes { steps[i].clone() } else { "${i+1}.   ${steps[i]}" }, style)
+                    }
+                }
             }
             review_buttons(mut v, s, command)
-            let caption = if command is .Some(call) {
-                if call.failure.is_some() { "Retry preview" } else if creative(call.name) { "Render preview" } else { "Apply changes" }
+            if scenes {
+                if !append_available(s) { label(mut v, s, "Appending would exceed 500 clips.", 13.0, 1, DIM) }
+                label(mut v, s, "Replace clears all tracks, notes and markers. Both actions keep Media and can be undone.", 13.0, 1, DIM)
+            }
+            let caption = if audio { "Extract audio" } else if command is .Some(call) {
+                if call.failure.is_some() { "Retry preview" } else if creative(call.name) { "Render preview" }
+                else if animation { "Add to Media" } else if scenes { "Append scenes" } else { "Apply changes" }
             } else { "Apply changes" }
             line(mut v, s, "after")
             v.row("actions", ui.Box { align: .Center, gap: 8.0 }) { mut v =>
-                label(mut v, s, if command.is_some() { "Review before running." } else { "Undo restores the whole cut." }, 12.0, 0, DIM)
+                let hint = if audio { "Original files stay unchanged." }
+                    else if command.is_some() { "Review before running." } else { "Undo restores the whole cut." }
+                if refine {
+                    button(mut v, s, "refine", if animation { "Revise animation of the original still" } else if scenes || command is .Some(Call { name: "propose_composition", .. }) { "Revise the scene request" } else { "Keep editing the original clip" },
+                        "", .RefineVisual, 116.0, 34.0, "Keep editing", CONTROL, LINE)
+                } else { label(mut v, s, hint, 12.0, 0, DIM) }
                 v.rect("space", ui.Box { w: .Fill })
-                button(mut v, s, "decline", "Decline proposal", "", .Decide { approve: false }, 88.0, 34.0, "Decline", WHITE, LINE)
-                button(mut v, s, "apply", "Apply proposal", "Check", .Decide { approve: true }, 148.0, 34.0, caption, SELECTED, OUTLINE, 14.0)
+                button(mut v, s, "decline", if audio { "Dismiss" } else { "Decline proposal" }, "", .Decide { approve: false }, 88.0, 34.0, if audio { "Dismiss" } else { "Decline" }, WHITE, LINE)
+                if scenes {
+                    button(mut v, s, "replace", "Replace timeline including notes and markers", "", .ReplaceScenes, 158.0, 34.0, "Replace timeline", WHITE, LINE)
+                }
+                if append_available(s) {
+                    button(mut v, s, "apply", if command.is_some() { caption.clone() } else { "Apply proposal" }, "Check", .Decide { approve: true }, 148.0, 34.0, caption, SELECTED, OUTLINE, 14.0)
+                }
             }
         }
     }
@@ -102,13 +188,14 @@ priv fn pause_dialog(mut v: ui.View<Action>, s: Editor, b: Batch) {
             v.row("summary", ui.Box { align: .Center }) { mut v =>
                 label(mut v, s, "Review suggested pauses", 18.0, 2)
                 v.rect("space", ui.Box { w: .Fill })
+                caption_toggle(mut v, s, .Pauses)
                 label(mut v, s, "${t.included} of ${t.count} cuts • ${saved_time(t.removedFrames)} saved", 13.0, 1, DIM)
             }
             v.row("example", ui.Box { gap: 16.0, h: fixed(180.0) }) { mut v =>
                 if s.image.is_none() {
                     v.rect("pending", ui.Box { w: fixed(320.0), h: .Fill, style: paint(mut v, s, ACTIVE, 6.0) })
                 } else {
-                    v.image_styled("picture", ui.Size { w: 320.0, h: 180.0 }, s.image, paint(mut v, s, ACTIVE, 6.0))
+                    captioned_image(mut v, s, .Pauses, ui.Size { w: 320.0, h: 180.0 }, s.image, paint(mut v, s, ACTIVE, 6.0))
                 }
                 v.col("current", ui.Box { gap: 10.0 }) { mut v =>
                     label(mut v, s, "Cut ${t.current} of ${t.count}", 15.0, 2)
@@ -145,7 +232,7 @@ priv fn pause_dialog(mut v: ui.View<Action>, s: Editor, b: Batch) {
                     .Playing { mode: .Original, .. } => "Original • stops after this cut",
                     .Playing { mode: .Removed, .. } => "Playing removal",
                     .Playing { .. } => "Playing proposal",
-                    .Idle => "",
+                    .Idle | .TrimFrame { .. } | .PausedCut { .. } | .FinishedCut { .. } => "",
                 }
                 label(mut v, s, hint, 12.0, 1, DIM)
             }
@@ -228,9 +315,10 @@ priv fn schema(op: str, key: str) -> str {
     }
 }
 
-pub fn edits_schema() -> str {
+pub fn edits_schema(agent_only: bool = false) -> str {
     let out = r#"{"type":"array","minItems":1,"maxItems":10,"items":{"oneOf":["#
     for op in operations() {
+        if agent_only && (op == "place" || op == "holdOpening") { continue }
         if op != "card" { out.push(",") }
         let keys = fields(op)
         out.push("{\"type\":\"object\",\"required\":${std.json.encode(keys)},\"additionalProperties\":false,\"properties\":{")
@@ -291,6 +379,7 @@ priv fn description(e: clawcut.Edit) -> str {
     let frames = e.frames ?? 0
     let at = e.at ?? 0
     match e.op {
+        "insert" => "Insert ${e.asset ?? ""} at the ${e.position ?? ""} for $frames frames",
         "card" => "Insert $text at the ${e.position ?? ""} for $frames frames",
         "retitle" => "Change the title of $id to $text",
         "holdOpening" => "Set the opening hold on $id to $frames frames",
@@ -312,24 +401,31 @@ priv fn description(e: clawcut.Edit) -> str {
     }
 }
 
-priv fn batch(mut draft: Editor, items: Vec<std.json.Value>, mut steps: Vec<str>) -> str {
+priv fn batch(mut draft: Editor, items: Vec<std.json.Value>, mut steps: Vec<str>, mut summary: Vec<ChangeSummary>, prior: Option<TrimMemory>, insertion: bool = false) -> str {
     if items.is_empty() || items.len() > 10 { return "Provide 1 to 10 edits." }
     for item in items {
         let e = std.json.decode<clawcut.Edit>(std.json.encode(item)) ?? return "Invalid edit."
-        let keys = fields(e.op)
+        let keys: Vec<str> = if insertion { ["op", "asset", "position", "frames"] } else { fields(e.op) }
         let optional: Vec<str> = if e.op == "place" { ["at"] } else { [] }
         if keys.is_empty() || !shape(item, keys, optional) || !valid(e) { return "Invalid edit fields." }
         // Resolve only against media still present in this revision.
         if e.text is .Some(text) { e.text = .Some(text.trim().clone()) }
         steps.push(description(e))
-        let error = apply(mut draft, move e)
+        summary.push(summarize_edit(draft.project.cut, e))
+        let bounds: Option<clawcut.Revision> = .None
+        if prior is .Some(t) {
+            if items.len() != 1 || e.op != "trim" || (e.id ?? "") != t.id ||
+                correction_target(draft.project, t).is_none() { return "Trim target changed." }
+            bounds = .Some(clawcut.Revision { clipId: t.id.clone(), maxFrames: t.maxFrames, originalOffset: t.originalOffset })
+        }
+        let error = apply(mut draft, move e, bounds)
         if !error.is_empty() { return error }
     }
     ""
 }
 
-pub fn shots_schema() -> str {
-    let frames = schema("shot", "frames")
+pub fn shots_schema(agent: bool = false) -> str {
+    let frames = if agent { r#"{"type":"integer","minimum":1,"maximum":300}"# } else { schema("shot", "frames") }
     let beat = schema("beat", "text")
     let id = schema("shot", "asset")
     let offset = schema("shot", "index")
@@ -384,12 +480,13 @@ priv fn sequence(mut draft: Editor, raw: std.json.Value, items: Vec<std.json.Val
     ""
 }
 
-pub fn propose(mut s: Editor, name: str, raw: std.json.Value, args: Params) -> str {
+pub fn propose(mut s: Editor, name: str, raw: std.json.Value, args: Params, origin: str = "MCP", turn: Option<u64> = .None, previous: Option<TrimMemory> = .None) -> str {
     if s.storage != .Idle || !(s.popup is .Closed) || !(s.review is .Idle) { return "Finish the current editor action first." }
     let project = Project { name: s.project.name.clone(), defaults: s.project.defaults.clone(),
         assets: visible_assets(s), cut: s.project.cut.clone() }
     let draft = Editor { project: move project, rev: s.rev }
     let steps = Vec.new<str>()
+    let summary = Vec.new<ChangeSummary>()
     if name == "clear_annotations" {
         if !shape(raw, ["revision"], []) { return "Unexpected arguments." }
         steps.push("Remove all ${draft.project.cut.notes.len()} notes and ${draft.project.cut.markers.len()} markers, including transcript markers.")
@@ -397,11 +494,25 @@ pub fn propose(mut s: Editor, name: str, raw: std.json.Value, args: Params) -> s
         draft.project.cut.markers.clear()
     } else if name == "propose_sequence" {
         if !shape(raw, ["revision", "shots"], ["voiceId", "musicId"]) { return "Invalid sequence arguments." }
-        let error = sequence(mut draft, raw, args.shots ?? [], mut steps)
+        let shots = args.shots ?? []
+        let error = sequence(mut draft, raw, shots, mut steps)
+        summary.push(ChangeSummary { description: "Append a sequence of ${shots.len()} shots" })
         if !error.is_empty() { return error }
     } else {
         if !shape(raw, ["revision", "edits"], []) { return "Expected revision and edits." }
-        let error = batch(mut draft, args.edits ?? [], mut steps)
+        // Insert is private to the local resolver. Verify the exact single
+        // operation here without extending the model or MCP edit schema.
+        let insertion = false
+        let n = s.dialogue.turns.len()
+        if turn is .Some(id) && n > 0 && s.dialogue.turns[n-1].id == id &&
+            s.dialogue.turns[n-1].source is .Insert { reference } {
+            let expected = draft_insertion(s, s.dialogue.turns[n-1].question, reference) ?? return "The asset changed. Ask again."
+            if expected.edits.len() != 1 || std.json.encode(expected.edits) != std.json.encode(args.edits ?? []) {
+                return "The placement did not match the request."
+            }
+            insertion = true
+        }
+        let error = batch(mut draft, args.edits ?? [], mut steps, mut summary, previous, insertion)
         if !error.is_empty() { return error }
     }
     let cut = draft.project.cut
@@ -409,8 +520,14 @@ pub fn propose(mut s: Editor, name: str, raw: std.json.Value, args: Params) -> s
         (cut.cards ?? []).len() > 500 || duration(draft) > 648000 { return "Project limit reached." }
     if std.json.encode(cut) == std.json.encode(s.project.cut) { return "No changes to review." }
     s.playback = .Paused
-    let origin = if name == "openclaw" { "OpenClaw" } else { "MCP" }
-    s.review = .Pending { origin: origin.clone(), revision: s.rev, cut: cut.clone(), steps: move steps, command: .None, batch: .None }
+    let preview = clip_preview(s, cut, args)
+    if turn is .Some(id) {
+        let n = s.dialogue.turns.len()
+        if n == 0 || s.dialogue.turns[n-1].id != id || s.dialogue.turns[n-1].record.is_some() { return "Request changed." }
+        let record = proposed_record(s.project, cut, preview, steps, move summary, previous)
+        s.dialogue.turns[n-1].record = .Some(move record)
+    }
+    s.review = .Pending { origin: origin.clone(), turn, revision: s.rev, cut: cut.clone(), steps: move steps, command: .None, preview, batch: .None }
     s.activity = "Awaiting review   /   r${s.rev}"
     s.status = "Review $origin changes"
     ""

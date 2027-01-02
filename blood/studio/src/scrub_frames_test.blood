@@ -1,0 +1,123 @@
+namespace studio
+
+test "scrub pictures stop at edits, center long timelines and prioritize the requested range" {
+    let a = clawcut.Clip { id: "a", frames: 30, fade: .Null }
+    let b = clawcut.Clip { id: "b", frames: 20500, start: 30, fade: .Null }
+    let bank = ScrubFrames { clips: [a, b], revision: 7 }
+    provide { std.sys.MemFs } {
+        focus_scrub(mut bank, ".", 0)
+        assert bank.pending[0].first == 0 && bank.pending[0].end == 30
+        assert bank.pending[1].first == 30 && bank.pending[1].index == 1
+        let range = bank.pending.remove(0) ?? return
+        bank.cached.push(range)
+        assert write("./scrub-7-0.rgba", "old")
+        assert write("./7-0.rgba", "full")
+        focus_scrub(mut bank, ".", 77)
+        assert bank.pending[0].first == 30 && !bank.pending.contains(range)
+        for at in [960i64, 5300, 20529, 490] {
+            focus_scrub(mut bank, ".", at)
+            assert bank.pending[0].first <= at && bank.pending[0].end > at
+            let total = 0i64
+            for item in bank.pending {
+                assert item.end > item.first && item.end-item.first <= SCRUB_BATCH
+                total += item.end-item.first
+            }
+            assert total <= SCRUB_SPAN
+        }
+        assert bank.cached.is_empty() && !(std.sys.Fs.exists("./scrub-7-0.rgba") ?? true)
+        assert (std.sys.Fs.read_text("./7-0.rgba") ?? "") == "full"
+    }
+}
+
+test "scrub pictures separate revisions, hold and fade timing, portrait and the full-rate cache" {
+    let .Some(s) = example() else { assert false; return }
+    let c = s.project.cut.clips[0].clone()
+    c.openingHold = .Some(6)
+    c.fade = .Bool { value: true }
+    let graph = scrub_graph(c, true, 10, 0)
+    assert graph.contains("trim=start_frame=20,") && graph.contains("fade=in:") && graph.contains("tpad=start_mode=clone:start=12")
+    assert graph.ends_with("scale=100:180,pad=320:180:(ow-iw)/2:0:color=0x0d101a")
+    assert scrub_graph(c, false, 90, 60).contains("trim=start_frame=60,")
+    let bank = ScrubFrames {}
+    provide { std.sys.MemFs } {
+        assert submit_frame(s, ".", 0).is_some()
+        let .Ok(job) = try std.json.decode<Job>(take("./frame.json") ?? "") else { assert false; return }
+        plan_scrub(mut bank, ".", job)
+        assert bank.revision == 1 && bank.pending.len() == 2
+        bank.cached.push(bank.pending[0])
+        assert write("./scrub-1-0.rgba", "old")
+        job.rev = 2
+        plan_scrub(mut bank, ".", job)
+        assert bank.revision == 2 && bank.cached.is_empty() && !(std.sys.Fs.exists("./scrub-1-0.rgba") ?? true)
+        job.rev = 3
+        job.audition = 1
+        plan_scrub(mut bank, ".", job)
+        assert bank.revision == 2
+    }
+}
+
+test "scrub viewer uses only the current frame or corresponding source while dragging and returns to full resolution on release" {
+    let .Some(s) = example() else { assert false; return }
+    s.image = ui.ImageId { raw: 8 }
+    s.thumbs.push(ui.ImageId { raw: 9 })
+    s.image_key = preview_key(1, 0)
+    scrub(mut s, .Start, 3)
+    assert viewer_image(s).raw == 9
+    s.image_key = scrub_key(1, 3)
+    assert viewer_image(s).raw == 8
+    scrub(mut s, .Move, 4)
+    assert viewer_image(s).raw == 9
+    s.image_key = preview_key(1, 4)
+    assert viewer_image(s).raw == 8
+    scrub(mut s, .End, 4)
+    assert !scrubbing(s) && s.playback == .Paused && s.frame == 4
+    assert s.image_key != scrub_key(1, 4)
+}
+
+test "scrub audio primes only adjacent windows inside each active source" {
+    let sound = Sound { path: "test", start: 25, offset: 270, frames: 630, music: false }
+    assert scrub_window(sound, 24, 1).is_none() && scrub_window(sound, 655, -1).is_none()
+    assert scrub_window(sound, 25, -1).is_none()
+    assert scrub_window(sound, 25, 1) is .Some(next) && next.block == 1
+    assert scrub_window(sound, 55, -1) is .Some(prior) && prior.block == 0
+    assert scrub_window(sound, 654, 1).is_none()
+}
+
+test "scrub viewer uses an available source poster before the first decode and never reuses the last proxy on another shot" {
+    let .Some(s) = example() else { assert false; return }
+    s.thumbs.push(ui.ImageId { raw: 23 })
+    assert s.image.is_none() && viewer_image(s).raw == 23
+    s.image = ui.ImageId { raw: 11 }
+    s.image_key = scrub_key(1, 47)
+    s.frame = 48
+    assert viewer_image(s).raw == 23
+    s.image_key = preview_key(1, 48)
+    assert viewer_image(s).raw == 11
+    scrub(mut s, .Start, 50)
+    scrub(mut s, .End, 51)
+    assert s.image_key.is_empty() && viewer_image(s).raw == 23 && s.image.raw == 11
+    s.image_key = scrub_key(1, 53)
+    scrub(mut s, .Start, 53)
+    scrub(mut s, .Cancel, 0)
+    assert s.frame == 53 && viewer_image(s).raw == 11
+}
+
+test "scrub thumbnail queue does bounded work and never queues a new read during playback" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("clawcut-thumbs") ?? { assert false; return }
+        defer tmp.close_quiet()
+        let dir = std.sys.Fs.resolve(tmp.path()) ?? { assert false; return }
+        let .Some(doc) = document(r#"{"version":1,"name":"Thumbs","assets":[],"clips":[],"notes":[],"markers":[],"portrait":false}"#) else { assert false; return }
+        let b = Broker { root: dir.clone(), session: dir.clone(), library: "", shared: [], doc: move doc }
+        let reads = Vec.new<ThumbRead>()
+        defer stop_thumbs(move reads)
+        for _ in 0..3 { b.doc.assets.push(json(r#"{"kind":"video","path":"missing"}"#)) }
+        next_thumbs(mut b, mut reads, true)
+        assert b.thumbnails == 0
+        next_thumbs(mut b, mut reads, false)
+        assert b.thumbnails == 2 && reads.is_empty()
+        assert std.sys.Fs.exists("$dir/thumb-0.rgba") ?? false
+        next_thumbs(mut b, mut reads, false)
+        assert b.thumbnails == 3 && (std.sys.Fs.exists("$dir/thumb-2.rgba") ?? false)
+    }
+}

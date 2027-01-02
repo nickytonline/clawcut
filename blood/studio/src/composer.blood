@@ -1,0 +1,311 @@
+namespace studio
+
+// The composer owns a read-only snapshot, separate from the mutating Skills
+// dialog. Loading never locks the timeline or the draft. Leaving chat or
+// opening settings retires the read. Only the current job can become Ready.
+pub enum ComposerSkills {
+    New
+    Loading { id: str, since: u64 }
+    Ready { catalog: SkillCatalog }
+    Failed
+}
+
+priv fn composer_io(mut s: Editor, dir: str, now: u64) -> bool needs { std.sys.Fs, std.sys.Random } {
+    let active = s.panel == .Chat && s.right && !(s.popup is .Settings { .. })
+    if !active && s.composer is .New { return false }
+    if active && s.worker == .Stopped && s.composer is .Failed { return false }
+    if !active || s.worker == .Stopped {
+        if s.composer is .Loading { id, .. } {
+            let _ = write("$dir/stop-$id", "")
+            discard("$dir/work-$id")
+            discard("$dir/done-$id")
+        }
+        if !active { s.composer = .New }
+        else { s.composer = .Failed }
+        return true
+    }
+    if s.composer is .New {
+        if (try std.Uuid.v4()) is .Ok(uid) {
+            let id = uid.text()
+            if write("$dir/work-$id", r#"{"op":"skillSettings"}"#) {
+                s.composer = .Loading { id: move id, since: now }
+                return true
+            }
+        }
+        s.composer = .Failed
+        return true
+    }
+    if s.composer is .Loading { id, since } {
+        if take("$dir/done-$id") is .Some(raw) {
+            s.composer = match move decode_catalog(json(raw)) {
+                .Some(catalog) => .Ready { catalog: move catalog },
+                .None => .Failed,
+            }
+            return true
+        }
+        if now-since >= 10000 {
+            let _ = write("$dir/stop-$id", "")
+            discard("$dir/work-$id")
+            s.composer = .Failed
+            return true
+        }
+    }
+    false
+}
+
+priv enum DraftRoute {
+    DraftSkill
+    Credit { index: u64 }
+    Web { request: WebRequest }
+    Inspection
+    Transcript { valid: bool }
+    Removed
+    Insert
+    Loading
+    Failed
+    Unknown
+    Pauses
+    ReviewCuts
+    Audio { ids: Vec<str> }
+    Trim
+    Opening { command: Opening }
+    Correct { prior: TrimMemory }
+    Plain
+    Skill { item: std.json.Value }
+}
+
+priv fn draft_route(s: Editor) -> DraftRoute {
+    let text = s.question.value.trim().clone()
+    if requests_skill(text) { return .DraftSkill }
+    if spoken_phrase(text) is .Some(phrase) { return .Transcript { valid: valid_phrase(phrase) } }
+    if s.dialogue.reference is .Some(id) && reference_index(s, id).is_none() { return .Removed }
+    if move web_intent(text) is .Some(request) { return .Web { request: move request } }
+    if inspect_intent(text) { return .Inspection }
+    if s.dialogue.reference.is_none() && credit_index(s, text) is .Some(index) { return .Credit { index } }
+    // These requests are resolved before either the host or skill broker.
+    if s.dialogue.reference.is_none() && !text.starts_with("/") && pauses_intent(text).is_some() { return .Pauses }
+    match s.composer {
+        .New | .Loading { .. } => .Loading,
+        .Failed => .Failed,
+        .Ready { catalog } => {
+            if text.is_empty() { return .Plain }
+            let guidance = match_skill(catalog.items, text)
+            if s.dialogue.reference.is_none() && move audio_targets(s.project, text, selected_id(s), s.selection, guidance) is .Some(ids) {
+                return .Audio { ids: move ids }
+            }
+            if move guidance is .Some(item) { return .Skill { item: move item } }
+            if text.starts_with("/") { return .Unknown }
+            if visual_intent(text) { return .Plain }
+            if opening_command(text) is .Some(command) { return .Opening { command: move command } }
+            if draft_insertion(s, text, s.dialogue.reference).is_some() { return .Insert }
+            if s.dialogue.reference.is_some() { return .Plain }
+            if intent(std.text.lower(text), r#"^(?:please )?review (?:the |my )?(?:timeline )?cuts[.!]?$"#) { return .ReviewCuts }
+            if provider_for(s.model) == .Ollama {
+                if direct_trim(s.project, text, s.frame, selected_id(s)).is_some() { return .Trim }
+                if move correction_context(s, text) is .Some(prior) { return .Correct { prior: move prior } }
+            }
+            .Plain
+        },
+    }
+}
+
+priv fn route_label(route: DraftRoute, text: str) -> str {
+    match route {
+        .DraftSkill => "Draft a skill for review",
+        .Web { request } => if request.url.is_empty() { "Use one public HTTPS address, a private site or a short search." }
+            else if network_question(request.masked) { "HTTPS check · Requires a local model" }
+            else if request.tool == .Choose { "Choose a web action" }
+            else if request.tool == .Search { "Search DuckDuckGo via OpenShell" } else { "OpenShell · No model request" },
+        .Inspection => "Inspect clip locally · No model request",
+        .Credit { .. } => "Edit title locally · No model request",
+        .Transcript { valid } => if valid { "First spoken match · No model request" } else { "Enter a spoken phrase of 1 to 120 characters." },
+        .Insert => "Local asset",
+        .Removed => "Remove or replace this reference.",
+        .Loading => if text.trim().is_empty() { "" } else { "Checking skills…" },
+        .Failed => "Could not load skills.",
+        .Unknown => "Unknown skill. Check Agent Settings.",
+        .Pauses => "Find pauses locally",
+        .Audio { .. } => "Local audio",
+        .ReviewCuts => "Review existing cuts locally",
+        .Opening { .. } => "Local opening hold",
+        .Trim | .Correct { .. } => "Local trim",
+        .Plain => "",
+        .Skill { item } => {
+            let label = if prop(item, "recipe").is_object() { "Local replay" }
+                else if text.trim().starts_with("/") { "Using" } else { "Auto-matched" }
+            "$label /${value(item, "name")}"
+        },
+    }
+}
+
+priv fn can_submit(s: Editor, route: DraftRoute) -> bool {
+    let text = s.question.value.trim()
+    if text.is_empty() || text.len() > 2000 || !chat_ready(s) || s.dialogue.page != .Conversation { return false }
+    if remote_request(s, route) && !(s.sharing is .Ready { .. }) { return false }
+    match route {
+        .Web { request } => !request.url.is_empty() && s.worker != .Stopped && s.dialogue.reference.is_none() &&
+            (!network_question(request.masked) || model_ready(s) && provider_for(s.model) == .Ollama),
+        .Transcript { valid } => valid,
+        .Credit { .. } | .Inspection | .Opening { .. } | .Insert | .Pauses | .Audio { .. } | .Trim | .Correct { .. } => true,
+        .ReviewCuts => !boundaries(s).is_empty(),
+        .Skill { item } => model_ready(s) || prop(item, "recipe").is_object(),
+        .Plain | .DraftSkill => model_ready(s),
+        _ => false,
+    }
+}
+
+// Use the same projection as the host, including the live, retained assets.
+// The skill stamp, file paths and unselected instructions stay out of it.
+priv fn preview_context(s: Editor, route: DraftRoute) -> Option<AgentContext> {
+    if route is .DraftSkill { return .Some(draft_context(draft_prompt(s))) }
+    if web_choice(s, route) && route is .Web { request } {
+        return .Some(web_context(WebPrompt { question: request.masked.clone(), webChoice: .Some(true) }))
+    }
+    if scene_request(s, route) is .Some(request) {
+        return .Some(scene_context(s.question.value.trim().clone(), s.project.cut.portrait, request.brief))
+    }
+    let guidance: Option<std.json.Value> = match route {
+        .Skill { item } => .Some(item.clone()),
+        .Plain | .Insert => .None,
+        _ => return .None,
+    }
+    let p = Project { name: "", cut: s.project.cut.clone(), assets: visible_assets(s), defaults: .Null }
+    let ctx = agent_context(p, s.question.value.trim().clone(), s.frame, selected_id(s), s.selection, guidance, s.dialogue.reference, chat_context(s, route)) ?? return .None
+    ctx.animation = animation_request(s, route)
+    .Some(move ctx)
+}
+
+priv fn context_dialog(mut v: ui.View<Action>, s: Editor) {
+    let shade = v.style(ui.Style { overlay: true, bg: .Some(ui.Color.from_rgb(TEXT, 0.36)) })
+    let route = draft_route(s)
+    let width = std.num.min(660.0, v.width()-24.0)
+    let height = std.num.min(600.0, v.height()-24.0)
+    v.col("context", ui.Box { h: .Fill, align: .Center, justify: .Center, style: shade }) { mut v =>
+        v.key(.Escape, ui.Mods {}, .Dismiss)
+        v.col("paper", ui.Box { w: fixed(width), h: fixed(height), gap: 12.0, pad: ui.Insets.all(22.0),
+            style: paint(mut v, s, WHITE, 12.0, LINE) }) { mut v =>
+            v.describe_dialog()
+            v.row("heading", ui.Box { align: .Center, gap: 8.0 }) { mut v =>
+                label(mut v, s, "Timeline context", 18.0, 2)
+                v.rect("space", ui.Box { w: .Fill })
+                button(mut v, s, "close", "Close timeline context", "", .Dismiss, 70.0, 31.0, "Close", CONTROL, LINE)
+            }
+            let body = v.style(ui.Style { font: face(13.0, 0), color: ink(s, TEXT) })
+            let dim = v.style(ui.Style { font: face(13.0, 0), color: ink(s, DIM) })
+            v.scroll("content", ui.Box { h: .Fill, gap: 10.0 }) { mut v =>
+                if !(route is .Plain) {
+                    v.text_box("match", route_label(route, s.question.value), .Fill, .Hug, v.style(ui.Style { font: face(14.0, 2), color: ink(s, TEXT) }))
+                }
+                if route is .Web { request } {
+                    if preview_context(s, route) is .Some(ctx) {
+                        v.text_box("web", web_notice(s), .Fill, .Hug, body)
+                        v.text_box("json", std.json.encode_pretty(json(provider_context(ctx))), .Fill, .Hug, body)
+                        v.text_box("site", "Address for OpenShell", .Fill, .Hug, dim)
+                    } else {
+                        v.text_box("web", "Only the address or search goes to the website through OpenShell. The timeline and chat stay here.", .Fill, .Hug, body)
+                    }
+                    if request.named.is_some() {
+                        v.text_box("lookup", "Clawcut checks the name locally. Private sites need separate approval for one address and port.", .Fill, .Hug, dim)
+                    }
+                    v.text_box("target", request.url, .Fill, .Hug, body)
+                    return
+                }
+                if route is .Inspection {
+                    v.text_box("inspection", "Clawcut checks up to six frames from one image or video clip up to ten seconds. Pictures and detected text stay on this device.", .Fill, .Hug, body)
+                    return
+                }
+                if route is .Credit { .. } { return }
+                if route is .DraftSkill {
+                    v.text_box("recipient", "${model_destination(s.model)} receives this text to draft instructions. No workflow runs. Review the draft in chat before saving.", .Fill, .Hug, body)
+                    v.text_box("json", std.json.encode_pretty(json(std.json.encode(draft_prompt(s)))), .Fill, .Hug, body)
+                    return
+                }
+                if scene_request(s, route) is .Some(request) {
+                    let ctx = scene_context(s.question.value.trim().clone(), s.project.cut.portrait, request.brief)
+                    v.text_box("scenes", scene_notice(request), .Fill, .Hug, body)
+                    v.text_box("recipient", "${model_destination(s.model)} receives this text and canvas format. Media and the timeline stay local.", .Fill, .Hug, dim)
+                    v.text_box("json", std.json.encode_pretty(json(provider_context(ctx))), .Fill, .Hug, body)
+                    return
+                }
+                if visual_request(route, s.question.value) {
+                    v.text_box("visual", "Clawcut checks up to six frames locally. The model receives motion estimates, approximate text bounds and match flags. Pictures, sound and detected words stay local. Review the offline OpenShell preview before applying.", .Fill, .Hug, body)
+                }
+                if animation_request(s, route) is .Some(brief) {
+                    let detail = if brief.prior.is_some() { "This revision includes the earlier animation request shown below." }
+                        else { "The attached image takes priority over the selected clip." }
+                    v.text_box("animation", "$detail The image stays local. Sending authorizes an offline preview. Only Add to Media saves the video.", .Fill, .Hug, body)
+                }
+                if route is .Transcript { .. } {
+                    let recipient = provider_for(s.model)
+                    let info = if agent_allowed(s, recipient) { "Jump to the first spoken match on this timeline. Clawcut searches on this device." }
+                        else { speech_denied(recipient) }
+                    v.text_box("transcript", info, .Fill, .Hug, body)
+                    return
+                }
+                if route is .Correct { prior } {
+                    v.text_box("trim", "Clawcut will revise the last applied trim on this device. It uses the current source range and the bounds of the earlier clip. No model request.", .Fill, .Hug, body)
+                    return
+                }
+                if route is .Audio { .. } {
+                    v.text_box("audio", "Review before extracting. Clawcut links the audio on this device. No model request.", .Fill, .Hug, body)
+                    return
+                }
+                if route is .Opening { .. } {
+                    v.text_box("opening", "Clawcut proposes a still frame at the start of one video for review. Audio and timing stay unchanged. No model request.", .Fill, .Hug, body)
+                    return
+                }
+                if route is .Trim {
+                    v.text_box("trim", "Clawcut prepares this trim on this device for your review. No model request.", .Fill, .Hug, body)
+                    return
+                }
+                if route is .ReviewCuts {
+                    label(mut v, s, "Clawcut opens the current timeline’s splits and trims on this device. No model request.", 13.0, 0, DIM)
+                    return
+                }
+                if route is .Pauses {
+                    label(mut v, s, "Clawcut checks for pauses on this device. No model request.", 13.0, 0, DIM)
+                    return
+                }
+                if route is .Removed | .Loading | .Failed | .Unknown { return }
+                let .Some(ctx) = preview_context(s, route) else {
+                    label(mut v, s, "Could not prepare this request. Check the question and selection.")
+                    return
+                }
+                let recipe = route is .Skill { item } && prop(item, "recipe").is_object()
+                let summary = if route is .Insert { "Clawcut checks the placement on this device. No model request." }
+                    else if recipe { "Clawcut replays these steps locally for review. No model request." }
+                    else if !model_ready(s) { "Choose an available model in Agent Settings to send this request." }
+                    else if std.json.encode(ctx).len() > 131072 { "This cut is too large for model context." }
+                    else if provider_for(s.model) != .Ollama { "OpenClaw sends this text and any requested media details to ${model_destination(s.model)}. Media files stay on this device." }
+                    else { "OpenClaw sends the text below to Ollama (${s.model})." }
+                v.text_box("disclosure", summary, .Fill, .Hug, dim)
+                if route is .Skill { item } {
+                    label(mut v, s, "Skill instructions", 13.0, 2)
+                    v.text_box("instructions", value(item, "instructions"), .Fill, .Hug, body)
+                    if recipe {
+                        label(mut v, s, "Saved steps", 13.0, 2)
+                        v.text_box("steps", std.json.encode_pretty(prop(item, "recipe")), .Fill, .Hug, body)
+                    }
+                }
+                if !recipe {
+                    if ctx.previousActions is .Some(actions) && ctx.conversation is .Some(discussion) {
+                        label(mut v, s, "Previous actions", 13.0, 2)
+                        v.text_box("outcomes", "For reference only. Each proposal starts from the current timeline.", .Fill, .Hug, dim)
+                        v.text_box("previous-actions", std.json.encode_pretty(actions), .Fill, .Hug, body)
+                        label(mut v, s, "Recent discussion", 13.0, 2)
+                        v.text_box("recent", "Up to three turns from this chat. Reviewed edits appear above as outcomes only.", .Fill, .Hug, dim)
+                        v.text_box("conversation", std.json.encode_pretty(discussion), .Fill, .Hug, body)
+                        ctx.previousActions = .None
+                        ctx.conversation = .None
+                    } else if !(ctx.animation is .Some(AnimationBrief { prior: .Some(_), .. })) {
+                        v.text_box("empty", "This chat has no previous messages to share.", .Fill, .Hug, dim)
+                    }
+                }
+                label(mut v, s, "Current request and timeline", 13.0, 2)
+                v.col("request", ui.Box { pad: ui.Insets.all(12.0), style: paint(mut v, s, TRACK, 6.0) }) { mut v =>
+                    v.text_box("json", std.json.encode_pretty(ctx), .Fill, .Hug, body)
+                }
+            }
+        }
+    }
+}

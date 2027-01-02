@@ -1,0 +1,148 @@
+namespace studio
+
+// Seek uses whole words. Keep identifiers and short words exact, and allow
+// at most one insertion, deletion, substitution or transposition elsewhere.
+priv fn one_typo(a: str, b: str) -> bool {
+    let x = Vec.new<u64>()
+    let y = Vec.new<u64>()
+    for c in a.chars() { if !std.text.is_alphabetic(c) { return false }; x.push(c.to_u64()) }
+    for c in b.chars() { if !std.text.is_alphabetic(c) { return false }; y.push(c.to_u64()) }
+    if std.num.min(x.len(), y.len()) < 5 || x.len()+1 < y.len() || y.len()+1 < x.len() || x == y { return false }
+    let i = 0u64
+    while i < x.len() && i < y.len() && x[i] == y[i] { i += 1 }
+    if x.len() > y.len() { return x.slice(i+1, x.len()) == y.slice(i, y.len()) }
+    if y.len() > x.len() { return y.slice(i+1, y.len()) == x.slice(i, x.len()) }
+    if x.slice(i+1, x.len()) == y.slice(i+1, y.len()) { return true }
+    i+1 < x.len() && x[i] == y[i+1] && x[i+1] == y[i] && x.slice(i+2, x.len()) == y.slice(i+2, y.len())
+}
+
+priv fn speech_tokens(text: str) -> Vec<str> {
+    let words = Vec.new<str>()
+    let word = ""
+    let joiner = ""
+    for c in std.text.lower(text).chars() {
+        if std.text.is_alphanumeric(c) || c == 95 || c == 43 || c == 35 || c >= 768 && c <= 879 {
+            word.push(joiner)
+            joiner = ""
+            std.text.push_char(mut word, c)
+        } else if !word.is_empty() && joiner.is_empty() && (c == 39 || c == 8217 || c == 46 || c == 45) {
+            std.text.push_char(mut joiner, c)
+        } else {
+            if !word.is_empty() { words.push(move word); word = "" }
+            joiner = ""
+        }
+    }
+    if !word.is_empty() { words.push(move word) }
+    move words
+}
+
+priv fn speech_ranges(clips: Vec<clawcut.Clip>) -> Vec<clawcut.Clip> {
+    let sorted = clips.clone()
+    sorted.sort_by_key { c => c.start }
+    let out = Vec.new<clawcut.Clip>()
+    let last = Map.new<str,u64>()
+    for c in sorted {
+        if last.lookup(c.track) is .Some(i) {
+            if out[i].asset == c.asset && out[i].offset+out[i].frames == c.offset && out[i].start+out[i].frames == c.start {
+                out[i].frames += c.frames
+                continue
+            }
+        }
+        last.insert(c.track.clone(), out.len())
+        out.push(c.clone())
+    }
+    move out
+}
+
+priv fn locate_speech(index: Speech, input: std.json.Value) -> str {
+    let progress = coverage(index, index.audible)
+    let total = prop(progress, "total").as_i64() ?? 0
+    if total == 0 { return r#"{"status":"no_dialogue","answer":"There’s no audible dialogue track on the current timeline."}"# }
+    if (prop(progress, "done").as_i64() ?? 0) < total {
+        return r#"{"status":"incomplete","answer":"Some audio is still unprocessed. Search again after transcription finishes."}"#
+    }
+    let needle = speech_tokens(value(input, "search"))
+    let last = value(input, "occurrence") == "last"
+    let correction = ""
+    let ambiguous = false
+    let exact = false
+    let frame = -1i64
+    if !needle.is_empty() {
+        for clip in speech_ranges(index.audible) {
+            let tokens = Vec.new<str>()
+            let frames = Vec.new<i64>()
+            let end = 0i64
+            for word in words_for(index, clip) {
+                if word.start-end > 1000 { tokens.clear(); frames.clear() }
+                end = word.end
+                for token in speech_tokens(word.text) {
+                    tokens.push(token.clone())
+                    frames.push(word.frame)
+                    if tokens.len() < needle.len() { continue }
+                    let start = tokens.len()-needle.len()
+                    let matched = true
+                    let typo = false
+                    for i in 0..needle.len() {
+                        if tokens[start+i] == needle[i] { continue }
+                        if exact || typo || !one_typo(tokens[start+i], needle[i]) { matched = false; break }
+                        typo = true
+                    }
+                    if !matched { continue }
+                    if typo {
+                        let candidate = std.text.join(tokens.slice(start, tokens.len()), " ")
+                        if !correction.is_empty() && correction != candidate { ambiguous = true }
+                        correction = move candidate
+                    } else if !exact {
+                        exact = true
+                        frame = -1
+                    }
+                    if frame < 0 || (if last { frames[start] > frame } else { frames[start] < frame }) { frame = frames[start] }
+                }
+            }
+        }
+    }
+    if !exact && ambiguous { return r#"{"status":"ambiguous","answer":"Several spellings match. Try a longer phrase."}"# }
+    if frame < 0 { return r#"{"status":"not_found","answer":"No exact match or clear spelling correction. Try a shorter phrase."}"# }
+    "{\"status\":\"matched\",\"frame\":$frame,\"approximate\":${!exact}}"
+}
+
+priv fn speech_current(index: Speech, revision: str) -> bool needs { std.sys.Fs } {
+    if index.revision.is_empty() || revision != index.revision { return false }
+    for src in index.sources {
+        if !src.chunks.is_empty() && recording_stamp(src.path) != src.stamp { return false }
+    }
+    true
+}
+
+priv fn speech_query(index: Speech, job: std.json.Value) -> Option<str> needs { std.sys.Fs } {
+    if !index.shared || !speech_current(index, value(job, "revision")) { return .None }
+    let input = prop(job, "input")
+    if value(job, "op") == "locate" { return .Some(locate_speech(index, input)) }
+    read_speech(index, input)
+}
+
+test "speech maps cuts to source times, rejects ambiguity and seeks only complete audible dialogue" {
+    let a = clawcut.Clip { id: "a", asset: .Some("voice"), start: 45, offset: 3, frames: 6, fade: .Null }
+    let b = clawcut.Clip { id: "b", asset: .Some("voice"), start: 51, offset: 9, frames: 21, fade: .Null }
+    let src = Recording { id: "voice", frames: 30, path: "unused", stamp: "", chunks: [
+        SpeechChunk { at: 0, words: [
+            TimedWord { start: 10, end: 70, text: "skip" },
+            TimedWord { start: 134, end: 230, text: " hello" },
+            TimedWord { start: 340, end: 500, text: " world" },
+            TimedWord { start: 520, end: 610, text: " hello" },
+            TimedWord { start: 630, end: 720, text: " halls" },
+        ] }
+    ] }
+    let index = Speech { revision: "rev", sources: [src], audible: [a, b] }
+    let matches = json(read_speech(index, json(r#"{"search":"hello","offset":1}"#)) ?? "")
+    let hit = prop(matches, "phrases").at(0) ?? .Null
+    assert value(hit, "clipId") == "b" && prop(hit, "matchStart").as_i64() == .Some(57)
+    assert !matches.encode().contains("skip")
+    assert (read_speech(index, json(r#"{"assetId":"voice"}"#)) ?? "").contains("skip")
+    assert locate_speech(index, json(r#"{"search":"Hello world"}"#)).contains("\"frame\":46")
+    assert locate_speech(index, json(r#"{"search":"wrold"}"#)).contains("\"approximate\":true")
+    assert locate_speech(index, json(r#"{"search":"hallo"}"#)).contains("ambiguous")
+    assert !one_typo("foo1a", "foo2a") && !one_typo("bark", "bank")
+    index.sources[0].chunks.clear()
+    assert locate_speech(index, json(r#"{"search":"hello"}"#)).contains("incomplete")
+}

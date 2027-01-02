@@ -1,0 +1,105 @@
+namespace studio
+
+// Only a completed single trim can lend its previous source bounds to a
+// local correction. Never retain the original instruction or an edit object.
+@derive(std.Json)
+pub struct TrimMemory {
+    id: str, asset: str, offset: i64, frames: i64, maxFrames: i64,
+    originalOffset: Option<i64>
+}
+
+priv enum Correction { Replace { frames: i64 }, More { frames: i64 } }
+
+priv fn correction(text: str) -> Option<Correction> {
+    let q = std.text.lower(text)
+    if q.starts_with("please ") { q = q[7..q.len()].trim_start().clone() }
+    if q.ends_with(".") || q.ends_with("!") { q = q[0..q.len()-1].clone() }
+    let n = r#"([0-9]+(?:[.,][0-9]+)?|[a-z]+) *(?:s|secs?|seconds?)"#
+    if q.starts_with("actually") || q.starts_with("i mean") {
+        let (raw, _) = trim_match(q, "^(?:actually,? |i mean,? )(?:make (?:it|that) )?$n(?: instead)?$") ?? return .None
+        return .Some(.Replace { frames: trim_seconds(raw) ?? return .None })
+    }
+    if q.contains(" another ") {
+        let (raw, _) = trim_match(q, "^(?:cut|take|trim|remove) another $n(?: off)?$") ?? return .None
+        return .Some(.More { frames: trim_seconds(raw) ?? return .None })
+    }
+    .None
+}
+
+priv fn remember_trim(before: clawcut.Clip, after: clawcut.Clip, previous: Option<TrimMemory>) -> Option<TrimMemory> {
+    let asset = after.asset.clone() ?? return .None
+    let sameStart = after.offset == before.offset
+    let sameEnd = after.offset+after.frames == before.offset+before.frames
+    if !sameStart && !sameEnd { return .None }
+    let limit = if sameStart { before.frames } else { after.frames }
+    let start: Option<i64> = if sameEnd { .Some(before.offset) } else { .None }
+    if previous is .Some(prior) && prior.asset == asset && prior.id == before.id &&
+        prior.offset == before.offset && prior.frames == before.frames {
+        if sameStart { limit = prior.maxFrames }
+        if sameEnd { start = prior.originalOffset }
+    }
+    .Some(TrimMemory { id: after.id.clone(), asset: move asset, offset: after.offset,
+        frames: after.frames, maxFrames: limit, originalOffset: start })
+}
+
+priv fn previous_trim(turns: Vec<ChatTurn>) -> Option<TrimMemory> {
+    let count = 0u64
+    for i in 0..turns.len() {
+        let turn = turns[turns.len()-1-i]
+        if !(turn.result is .Some(.Answer { .. })) { continue }
+        if turn.record is .Some(record) {
+            if record.outcome != .Applied { return .None }
+            return record.trim.clone()
+        }
+        count += 1
+        if count >= 3 { break }
+    }
+    .None
+}
+
+priv fn correction_target(p: Project, prior: TrimMemory) -> Option<u64> {
+    let index = clawcut.clip_index(p.cut.clips, prior.id)
+    if index >= p.cut.clips.len() { return .None }
+    let clip = p.cut.clips[index]
+    if clip.offset != prior.offset || clip.frames != prior.frames || clip.asset != .Some(prior.asset.clone()) { return .None }
+    let i = clawcut.source_index(p.assets).get(prior.asset) ?? return .None
+    let asset = p.assets[i]
+    if !(asset.kind is "video" | "audio") || prior.maxFrames < clip.frames ||
+        prior.maxFrames > asset.frames-clip.offset || prior.maxFrames > 648000 { return .None }
+    if prior.originalOffset is .Some(start) && (start < 0 || start >= clip.offset || prior.maxFrames != clip.frames) { return .None }
+    .Some(index)
+}
+
+priv fn correction_context(s: Editor, text: str) -> Option<TrimMemory> {
+    let request = correction(text) ?? return .None
+    let prior = previous_trim(s.dialogue.turns) ?? return .None
+    if request is .More { .. } && prior.originalOffset.is_none() { return .None }
+    let _ = correction_target(s.project, prior) ?? return .None
+    .Some(move prior)
+}
+
+priv fn corrected_answer(p: Project, text: str, prior: TrimMemory) -> Option<Answer> {
+    let _ = correction_target(p, prior) ?? return .None
+    let request = correction(text) ?? return .None
+    if request is .Replace { frames: 0 } | .More { frames: 0 } {
+        return .Some(Answer { answer: "Choose a duration of at least one frame.", edits: [], pauseScan: .None })
+    }
+    let offset = prior.offset
+    let frames = 0i64
+    if prior.originalOffset is .Some(start) {
+        offset = match request {
+            .Replace { frames: n } => start+n,
+            .More { frames: n } => prior.offset+n,
+        }
+        frames = prior.offset+prior.frames-offset
+    } else {
+        let .Replace { frames: n } = request else { return .None }
+        frames = n
+    }
+    if frames == prior.frames { return .Some(Answer { answer: "The clip already has that duration.", edits: [], pauseScan: .None }) }
+    if frames < 1 || prior.originalOffset.is_none() && frames > prior.maxFrames {
+        return .Some(Answer { answer: "Choose a duration within the original clip and leave at least one frame.", edits: [], pauseScan: .None })
+    }
+    let edit = json("{\"op\":\"trim\",\"id\":${std.json.encode(prior.id)},\"offset\":$offset,\"frames\":$frames}")
+    .Some(Answer { answer: "Review the revised trim before applying it.", edits: [move edit], pauseScan: .None })
+}

@@ -76,7 +76,7 @@ def frame(t):
 `,
   });
 }
-export async function makeAnimation(cli, file, portrait, value, signal, log, clip, limits) {
+export async function makeAnimation(cli, file, portrait, value, signal, log, clip, limits, native) {
   const spec = clip && !value.mode ? clipProgram(value, clip) : recipe.parse(value);
   if (clip && (clip.frames !== spec.frames || (clip.audio && spec.audio))) {
     throw Error("Invalid clip duration or audio.");
@@ -85,8 +85,9 @@ export async function makeAnimation(cli, file, portrait, value, signal, log, cli
   const orientation = portrait ? "portrait" : "landscape";
   const width = portrait ? 720 : 1280,
     height = portrait ? 1280 : 720;
+  const prefix = native ? ["--render-input"] : ["-EsB", worker];
   const run = (op, ...args) =>
-    execute(python, ["-EsB", worker, op, orientation, ...args], {
+    execute(native ?? python, [...prefix, op, orientation, ...args], {
       cwd: dir,
       signal,
       timeout: 120_000,

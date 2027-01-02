@@ -1,0 +1,64 @@
+namespace studio
+
+test "Review cuts trigger explains an empty list on focus and ignores activation" {
+    let .Some(s) = example() else { assert false; return }
+    let scene = ui.Scene.open<Action>(4096, 1050.0, 700.0)
+    scene.prefer(.Instant)
+    let sh = ui.FakeShell {}
+    let review = timeline_bar().child("review").child("hit")
+    let _ = scene.step_with(s, mut sh, ui.OutlineText {}, screen)
+    scene.input_with(mut s, .Focus { id: review }, screen, handle)
+    let _ = scene.step_with(s, mut sh, ui.OutlineText {}, screen)
+    assert scene.focused() == review && scene.a11y.speak(review).contains("No timeline cuts")
+    scene.input_with(mut s, .Key { key: .Space }, screen, handle)
+    scene.input_with(mut s, .Key { key: .Enter }, screen, handle)
+    assert s.popup is .Closed && s.rev == 1 && s.playback == .Paused && s.past.is_empty()
+}
+
+test "Review cuts trigger follows the rendered button and dismisses without clearing the selection" {
+    for dock in [Dock.Right, .Left, .Above] {
+        for width in [900.0f32, 1120.0f32, 1400.0f32] {
+            let .Some(s) = example() else { assert false; return }
+            s.workspace.dock = dock
+            act(mut s, .Position { index: 0, frame: 40 })
+            let scene = ui.Scene.open<Action>(4096, width, 700.0)
+            scene.prefer(.Instant)
+            let sh = ui.FakeShell {}
+            let bar = timeline_bar()
+            let id = cut_trigger_id()
+            let tip = ui.Id.root().child("workspace").child("cut-hint").child("paper")
+            let _ = scene.step_with(s, mut sh, ui.OutlineText {}, screen)
+            let .Some(button) = scene.rect_of(id) else { assert false; return }
+            let .Some(fit) = scene.rect_of(bar.child("fit")) else { assert false; return }
+            let .Some(row) = scene.rect_of(bar) else { assert false; return }
+            assert fit.x+fit.w <= row.x+row.w
+            scene.input_with(mut s, .Move { x: button.x+10.0, y: button.y+10.0 }, screen, handle)
+            s.cut_hint = cut_hint(scene, s)
+            scene.invalidate()
+            let _ = scene.step_with(s, mut sh, ui.OutlineText {}, screen)
+            let .Some(r) = scene.rect_of(tip) else { assert false; return }
+            assert (r.x+r.w/2.0-button.x-button.w/2.0).abs() < 1.0 && r.y+r.h == button.y-6.0
+            assert r.x >= 0.0 && r.x+r.w <= width && r.y > 0.0
+            scene.input_with(mut s, .Key { key: .Escape }, screen, handle)
+            assert cut_hint(scene, s) is .Dismissed && s.selection == ["clip"] && s.frame == 40
+            scene.input_with(mut s, .Move { x: 12.0, y: 12.0 }, screen, handle)
+            s.cut_hint = cut_hint(scene, s)
+            assert s.cut_hint is .Hidden
+            scene.input_with(mut s, .Focus { id: bar.child("pauses").child("hit") }, screen, handle)
+            scene.input_with(mut s, .Key { key: .Tab }, screen, handle)
+            assert scene.focused() == id && cut_hint(scene, s) is .Showing { .. }
+            act(mut s, .Edit { op: "split" })
+            s.cut_hint = cut_hint(scene, s)
+            scene.invalidate()
+            let _ = scene.step_with(s, mut sh, ui.OutlineText {}, screen)
+            assert scene.rect_of(tip).is_some() && scene.a11y.speak(id).contains("Review cuts (1)")
+            scene.input_with(mut s, .Key { key: .Enter }, screen, handle)
+            assert s.popup is .Tool { tool: .Cuts } && cut_hint(scene, s) is .Hidden
+            let _ = scene.step_with(s, mut sh, ui.OutlineText {}, screen)
+            assert scene.rect_of(tip).is_none() && scene.focused() == cut_play()
+            scene.input_with(mut s, .Key { key: .Escape }, screen, handle)
+            let _ = scene.step_with(s, mut sh, ui.OutlineText {}, screen)
+            assert scene.focused() == id && s.popup is .Closed && s.rev == 2
+        }
+    }
+}

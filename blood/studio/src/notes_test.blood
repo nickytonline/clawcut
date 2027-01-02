@@ -1,0 +1,214 @@
+namespace studio
+
+priv fn test_pin(id: str) -> ui.Id {
+    ui.Id.root().child("workspace").child("editor").child("workspace").child("desk").child("timeline")
+        .child("canvas").child("pin-$id").child("flag").child("hit")
+}
+
+test "Inline notes open from a flag with the panel collapsed and focus the same note" {
+    let .Some(s) = example() else { assert false; return }
+    s.project.cut.notes.push(clawcut.Note { id: "one", at: 34, text: "Check voice" })
+    s.left = false
+    let scene = ui.Scene.open<Action>(4096, 1120.0, 720.0)
+    scene.prefer(.Instant)
+    let sh = ui.FakeShell {}
+    let _ = scene.step_with(s, mut sh, ui.OutlineText {}, screen)
+    assert scene.rect_of(test_pin("one")).is_some()
+    setup_click(mut scene, mut s, test_pin("one"))
+    let _ = scene.step_with(s, mut sh, ui.OutlineText {}, screen)
+    assert s.left && s.tab == .Notes && s.frame == 34 && s.popup is .Closed
+    assert scene.focused() == test_project_panel().child("items").child("one").child("entry").child("text")
+    assert s.past.is_empty()
+}
+
+test "Inline notes open at the current start of a linked clip" {
+    let .Some(s) = example() else { assert false; return }
+    s.project.cut.notes.push(clawcut.Note { id: "one", at: 34, text: "Check voice", clip: .Some(s.project.cut.clips[0].id.clone()) })
+    s.tab = .Notes
+    s.frame = 13
+    let scene = ui.Scene.open<Action>(4096, 1120.0, 720.0)
+    scene.prefer(.Instant)
+    setup_click(mut scene, mut s, test_project_panel().child("items").child("one").child("summary").child("hit"))
+    assert s.frame == 0 && s.popup is .Closed && s.past.is_empty()
+}
+
+test "Inline notes save text and status together, reopen and undo without touching the Agent" {
+    let .Some(s) = example() else { assert false; return }
+    s.project.cut.notes.push(clawcut.Note { id: "one", at: 34, end: .Some(90), text: "Check voice", status: "accepted" })
+    s.question.set("Unsent question")
+    s.selection = ["clip"]
+    let scene = ui.Scene.open<Action>(4096, 1120.0, 720.0)
+    scene.prefer(.Instant)
+    let sh = ui.FakeShell {}
+    let card = note_list().child("one")
+    let pin = test_pin("one")
+    setup_click(mut scene, mut s, pin)
+    let _ = scene.step_with(s, mut sh, ui.OutlineText {}, screen)
+    assert scene.a11y.speak(pin).contains("Selected note")
+    assert scene.a11y.speak(card.child("entry").child("text")).contains("Note text")
+    let mods = ui.Mods { cmd: true }
+    scene.input_with(mut s, .Key { key: .Char { ch: 97 }, mods }, screen, handle)
+    scene.clipboard = "Café 🎬\r\nTiming"
+    scene.input_with(mut s, .Key { key: .Char { ch: 118 }, mods }, screen, handle)
+    assert pending_note(s.notes).is_some()
+    paste_note(mut s, scene.clipboard)
+    assert s.notes.drafts[0].field.value == "Café 🎬\nTiming"
+    setup_click(mut scene, mut s, card.child("status").child("addressed").child("hit"))
+    assert s.notes.drafts[0].status == "addressed" && s.project.cut.notes[0].status == "accepted"
+    assert s.rev == 1 && s.past.is_empty()
+    setup_click(mut scene, mut s, card.child("actions").child("save").child("hit"))
+    let _ = scene.step_with(s, mut sh, ui.OutlineText {}, screen)
+    assert s.rev == 2 && s.past.len() == 1 && s.notes.drafts.is_empty()
+    assert s.project.cut.notes[0].text == "Café 🎬\nTiming" && s.project.cut.notes[0].status == "open"
+    assert s.project.cut.notes[0].end == .Some(90) && s.popup is .Reopened { suppress: false }
+    assert s.question.value == "Unsent question" && s.selection == ["clip"] && s.frame == 34
+    act(mut s, .Undo)
+    assert s.rev == 2
+    let notice = ui.Id.root().child("workspace").child("notice").child("paper")
+    setup_click(mut scene, mut s, notice.child("suppress").child("hit"))
+    assert s.popup is .Reopened { suppress: true } && s.notes.show_notice
+    scene.input_with(mut s, .Key { key: .Escape }, screen, handle)
+    let _ = scene.step_with(s, mut sh, ui.OutlineText {}, screen)
+    assert !s.notes.show_notice && s.popup is .Closed && scene.focused() == card.child("summary").child("hit")
+    act(mut s, .Undo)
+    assert s.project.cut.notes[0].text == "Check voice" && s.project.cut.notes[0].status == "accepted"
+    act(mut s, .Redo)
+    assert s.project.cut.notes[0].text == "Café 🎬\nTiming" && s.project.cut.notes[0].status == "open"
+}
+
+test "Inline notes preserve suspended drafts across tabs and reject stale input" {
+    let .Some(s) = example() else { assert false; return }
+    s.project.cut.notes = [clawcut.Note { id: "one", at: 34, text: "Check voice" },
+        clawcut.Note { id: "two", at: 80, text: "Tighten the cut" }]
+    let scene = ui.Scene.open<Action>(4096, 1120.0, 720.0)
+    scene.prefer(.Instant)
+    let sh = ui.FakeShell {}
+    setup_click(mut scene, mut s, test_pin("one"))
+    let _ = scene.step_with(s, mut sh, ui.OutlineText {}, screen)
+    scene.input_with(mut s, .Key { key: .Enter }, screen, handle)
+    assert s.notes.drafts[0].field.value == "Check voice\n" && s.popup is .Closed
+    assert capture_frame(false, s.popup, visible_note_drafts(s)) is .Private
+    act(mut s, .Library { tab: .Global })
+    assert capture_frame(true, s.popup, visible_note_drafts(s)) is .Redraw
+    assert capture_frame(false, s.popup, visible_note_drafts(s)) is .Public
+    act(mut s, .Library { tab: .Notes })
+    setup_click(mut scene, mut s, test_pin("two"))
+    act(mut s, .Note { id: "one", event: .Save })
+    act(mut s, .Note { id: "one", event: .Cancel })
+    assert s.notes.drafts.len() == 2 && s.rev == 1 && s.frame == 80
+    act(mut s, .Note { id: "two", event: .Status { value: "addressed" } })
+    setup_click(mut scene, mut s, test_pin("one"))
+    let _ = scene.step_with(s, mut sh, ui.OutlineText {}, screen)
+    assert s.notes.drafts[0].field.value == "Check voice\n"
+    scene.input_with(mut s, .Key { key: .Escape }, screen, handle)
+    assert s.notes.drafts.len() == 1 && s.notes.drafts[0].id == "two" && s.past.is_empty()
+    setup_click(mut scene, mut s, test_pin("two"))
+    let _ = scene.step_with(s, mut sh, ui.OutlineText {}, screen)
+    let _ = reveal_note(mut scene, mut s)
+    setup_click(mut scene, mut s, note_list().child("two").child("status").child("accepted").child("hit"))
+    assert s.notes.drafts[0].status == "accepted"
+    let _ = scene.step_with(s, mut sh, ui.OutlineText {}, screen)
+    scene.input_with(mut s, .Key { key: .Enter, mods: ui.Mods { ctrl: true } }, screen, handle)
+    assert s.notes.drafts.len() == 0
+    assert s.rev == 2 && s.popup is .Closed
+    assert s.project.cut.notes[1].status == "accepted" && s.project.cut.notes[0].text == "Check voice"
+    setup_click(mut scene, mut s, note_list().child("two").child("status").child("remove").child("hit"))
+    assert s.project.cut.notes.len() == 1 && s.notes.selection is .None
+    act(mut s, .Undo)
+    assert s.project.cut.notes.len() == 2 && s.project.cut.notes[1].status == "accepted"
+}
+
+test "Inline notes reveal the last card and keep narrow controls inside the Project panel" {
+    let .Some(s) = example() else { assert false; return }
+    s.workspace.media = 222.0
+    for i in 0..30 {
+        s.project.cut.notes.push(clawcut.Note { id: "note-$i", at: i.to_i64()*4, text: "Check voice" })
+    }
+    let scene = ui.Scene.open<Action>(16384, 1120.0, 720.0)
+    scene.prefer(.Instant)
+    let sh = ui.FakeShell {}
+    setup_click(mut scene, mut s, test_pin("note-29"))
+    let _ = scene.step_with(s, mut sh, ui.OutlineText {}, screen)
+    let _ = reveal_note(mut scene, mut s)
+    scene.invalidate()
+    let _ = scene.step_with(s, mut sh, ui.OutlineText {}, screen)
+    let .Some(view) = scene.rect_of(note_list()) else { assert false; return }
+    let card = note_list().child("note-29")
+    for id in [card.child("entry").child("text"), card.child("status").child("accepted").child("hit"),
+        card.child("actions").child("save").child("hit")] {
+        let .Some(r) = scene.rect_of(id) else { assert false; return }
+        assert r.x >= view.x && r.x+r.w <= view.x+view.w && r.w >= 20.0
+        assert r.y >= view.y && r.y+r.h <= view.y+view.h
+    }
+    assert s.frame == 116 && s.past.is_empty()
+}
+
+test "Inline notes accept a full Unicode note without disabling timeline context" {
+    let .Some(s) = example() else { assert false; return }
+    s.project.cut.notes = [clawcut.Note { id: "one", at: 34, text: "Review" }]
+    let scene = ui.Scene.open<Action>(4096, 1120.0, 720.0)
+    scene.prefer(.Instant)
+    let sh = ui.FakeShell {}
+    setup_click(mut scene, mut s, test_pin("one"))
+    let _ = scene.step_with(s, mut sh, ui.OutlineText {}, screen)
+    let text = ""
+    for i in 0..500 { text.push("声🎬") }
+    let mods = ui.Mods { cmd: true }
+    scene.input_with(mut s, .Key { key: .Char { ch: 97 }, mods }, screen, handle)
+    scene.clipboard = text.clone()
+    scene.input_with(mut s, .Key { key: .Char { ch: 118 }, mods }, screen, handle)
+    paste_note(mut s, scene.clipboard)
+    assert s.notes.drafts[0].field.value == text && utf16_units(text) == 1500
+    scene.invalidate()
+    let _ = scene.step_with(s, mut sh, ui.OutlineText {}, screen)
+    scene.input_with(mut s, .Key { key: .Enter }, screen, handle)
+    assert s.notes.drafts[0].field.value == text && s.rev == 1
+    scene.input_with(mut s, .Key { key: .Enter, mods }, screen, handle)
+    assert s.project.cut.notes[0].text == text && s.rev == 2
+    let ctx = agent_context(s.project, "What do the notes say?", s.frame, .None, [])
+    assert ctx.is_some()
+    if ctx is .Some(item) { assert item.notes[0].text == text }
+}
+
+test "Inline notes preserve a conflicting draft through an external status edit and undo" {
+    let .Some(s) = example() else { assert false; return }
+    s.project.cut.notes = [clawcut.Note { id: "one", at: 34, text: "Check voice" }]
+    act(mut s, .Note { id: "one", event: .Open })
+    set_question(mut s.notes.drafts[0].field, "Check narration")
+    let .Some(change) = operation("note") else { assert false; return }
+    change.id = .Some("one")
+    change.status = .Some("addressed")
+    assert apply(mut s, move change).is_empty()
+    act(mut s, .Note { id: "one", event: .Save })
+    assert s.project.cut.notes[0].status == "addressed" && s.project.cut.notes[0].text == "Check voice"
+    assert s.rev == 2 && s.notes.drafts[0].field.value == "Check narration"
+    act(mut s, .Undo)
+    assert s.project.cut.notes[0].status == "open"
+    act(mut s, .Note { id: "one", event: .Save })
+    assert s.project.cut.notes[0].text == "Check narration" && s.past.len() == 1
+}
+
+test "Inline notes expose every coincident flag by keyboard without opening a different note" {
+    let .Some(s) = example() else { assert false; return }
+    s.project.cut.notes = [clawcut.Note { id: "one", at: 34, text: "Voice" },
+        clawcut.Note { id: "two", at: 34, text: "Slide" }]
+    let scene = ui.Scene.open<Action>(4096, 1120.0, 720.0)
+    scene.prefer(.Instant)
+    let sh = ui.FakeShell {}
+    setup_click(mut scene, mut s, test_pin("two"))
+    let _ = scene.step_with(s, mut sh, ui.OutlineText {}, screen)
+    assert editing_note(s.notes, "two") && s.frame == 34
+    scene.input_with(mut s, .Key { key: .Escape }, screen, handle)
+    let _ = scene.step_with(s, mut sh, ui.OutlineText {}, screen)
+    for i in 0..100 {
+        if scene.focused() == test_pin("one") { break }
+        scene.input_with(mut s, .Key { key: .Tab }, screen, handle)
+        let _ = scene.step_with(s, mut sh, ui.OutlineText {}, screen)
+    }
+    assert scene.focused() == test_pin("one")
+    scene.input_with(mut s, .Key { key: .Enter }, screen, handle)
+    assert editing_note(s.notes, "one") && s.notes.drafts[0].field.value == "Voice"
+    setup_click(mut scene, mut s, test_pin("one"))
+    assert editing_note(s.notes, "one")
+    assert s.past.is_empty() && s.frame == 34 && s.playback == .Paused
+}

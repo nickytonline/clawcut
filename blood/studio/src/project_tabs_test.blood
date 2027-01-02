@@ -1,0 +1,138 @@
+namespace studio
+
+priv fn test_project_panel() -> ui.Id {
+    ui.Id.root().child("workspace").child("editor").child("workspace").child("desk").child("deck").child("library")
+}
+
+test "Project tabs keep the filter menu below its trigger after wrapping in each dock" {
+    for dock in [Dock.Right, .Above, .Left] {
+        for width in [222.0f32, 370.0] {
+            let .Some(s) = example() else { assert false; return }
+            s.workspace.dock = dock
+            s.workspace.media = width
+            let scene = ui.Scene.open<Action>(4096, 1120.0, 720.0)
+            scene.prefer(.Instant)
+            let sh = ui.FakeShell {}
+            let filter = test_project_panel().child("search").child("filter").child("hit")
+            setup_click(mut scene, mut s, filter)
+            let _ = scene.step_with(s, mut sh, ui.OutlineText {}, screen)
+            let .Some(f) = scene.rect_of(filter) else { assert false; return }
+            let .Some(m) = scene.rect_of(ui.Id.root().child("workspace").child("anchor").child("actions")) else { assert false; return }
+            assert m.y >= f.y+f.h && m.y <= f.y+f.h+8.0 && m.x <= f.x && f.x+f.w <= m.x+m.w
+            scene.input_with(mut s, .Key { key: .Escape }, screen, handle)
+            let _ = scene.step_with(s, mut sh, ui.OutlineText {}, screen)
+            assert s.popup is .Closed && scene.focused() == filter
+            scene.input_with(mut s, .Key { key: .Enter }, screen, handle)
+            assert s.popup is .Menu { target: .MediaTypes, .. }
+            assert s.playback == .Paused && s.past.is_empty()
+        }
+    }
+}
+
+test "Project tabs own navigation keys without seeking, playing or discarding drafts" {
+    for dock in [Dock.Right, .Above, .Left] {
+        let .Some(s) = example() else { assert false; return }
+        s.workspace.dock = dock
+        s.frame = 43
+        s.question.set("Unsent question")
+        s.draft = "Unsent note"
+        let scene = ui.Scene.open<Action>(4096, 1120.0, 720.0)
+        scene.prefer(.Instant)
+        let sh = ui.FakeShell {}
+        let tabs = test_project_panel().child("header").child("tabs")
+        setup_click(mut scene, mut s, tabs.child("Assets").child("button").child("hit"))
+        let expected = [Library.Global, .Notes, .Assets, .Notes, .Assets, .Assets, .Assets]
+        let keys = [ui.KeyIn.Right, .End, .Right, .Left, .Home, .Enter, .Space]
+        for i in 0..keys.len() {
+            let _ = scene.step_with(s, mut sh, ui.OutlineText {}, screen)
+            scene.input_with(mut s, .Key { key: keys[i] }, screen, handle)
+            let _ = scene.step_with(s, mut sh, ui.OutlineText {}, screen)
+            assert s.tab == expected[i] && s.frame == 43 && s.playback == .Paused && s.popup is .Closed
+            assert scene.focused() == tabs.child(project_label(s.tab)).child("button").child("hit")
+            assert s.question.value == "Unsent question" && s.draft == "Unsent note" && s.past.is_empty()
+        }
+    }
+}
+
+test "Project tabs take one tab stop from either direction and keep focus across collapse" {
+    for dock in [Dock.Right, .Above, .Left] {
+        let .Some(s) = example() else { assert false; return }
+        s.workspace.dock = dock
+        s.workspace.media = 231.0
+        s.draft = "Note in progress"
+        let scene = ui.Scene.open<Action>(4096, 1120.0, 720.0)
+        scene.prefer(.Instant)
+        let sh = ui.FakeShell {}
+        let header = test_project_panel().child("header")
+        let hide = header.child("hide").child("hit")
+        let before = if dock == .Left { project_deck().child("preview").child("transport").child("sound").child("audio").child("hit") }
+            else { ui.Id.root().child("workspace").child("editor").child("toolbar").child("export").child("hit") }
+        for tab in [Library.Notes, .Global, .Assets] {
+            let current = header.child("tabs").child(project_label(tab)).child("button").child("hit")
+            setup_click(mut scene, mut s, current)
+            let _ = scene.step_with(s, mut sh, ui.OutlineText {}, screen)
+            assert s.tab == tab && scene.focused() == current
+            for i in 0..4 {
+                scene.input_with(mut s, .Key { key: .Tab, mods: ui.Mods { shift: i == 1 || i == 2 } }, screen, handle)
+                let _ = scene.step_with(s, mut sh, ui.OutlineText {}, screen)
+                assert s.tab == tab && s.popup is .Closed
+                if i == 0 { assert scene.focused() == hide }
+                else if i == 2 { assert scene.focused() == before }
+                else { assert scene.focused() == current }
+            }
+        }
+        s.query = "Still"
+        scene.input_with(mut s, .Key { key: .Enter }, screen, handle)
+        scene.input_with(mut s, .Key { key: .Tab }, screen, handle)
+        let _ = scene.step_with(s, mut sh, ui.OutlineText {}, screen)
+        scene.input_with(mut s, .Key { key: .Space }, screen, handle)
+        let _ = scene.step_with(s, mut sh, ui.OutlineText {}, screen)
+        assert !s.left && scene.focused() == project_toggle(false)
+        scene.input_with(mut s, .Key { key: .Enter }, screen, handle)
+        let _ = scene.step_with(s, mut sh, ui.OutlineText {}, screen)
+        assert s.left && scene.focused() == hide && s.workspace.media == 231.0
+        assert s.query == "Still" && s.draft == "Note in progress" && s.playback == .Paused
+    }
+}
+
+test "Project tabs wrap whole targets and announce selection and only open notes" {
+    let .Some(s) = example() else { assert false; return }
+    s.project.cut.notes = [clawcut.Note { id: "closed", at: 0, text: "Hidden text", status: "accepted" }]
+    let scene = ui.Scene.open<Action>(4096, 1120.0, 720.0)
+    scene.prefer(.Instant)
+    let sh = ui.FakeShell {}
+    let header = test_project_panel().child("header")
+    let tabs = header.child("tabs")
+    let assets = tabs.child("Assets").child("button").child("hit")
+    let global = tabs.child("Global assets").child("button").child("hit")
+    let notes = tabs.child("Notes").child("button").child("hit")
+    let _ = scene.step_with(s, mut sh, ui.OutlineText {}, screen)
+    assert scene.a11y.speak(tabs).starts_with("Project views,")
+    assert scene.a11y.speak(test_project_panel().child("grid")).starts_with("Assets,")
+    assert scene.a11y.speak(assets).contains("checked") && !scene.a11y.speak(notes).contains("open")
+    for i in 0..12 {
+        s.project.cut.notes.push(clawcut.Note { id: "open-$i", at: 0, text: "Private" })
+        scene.invalidate()
+        let _ = scene.step_with(s, mut sh, ui.OutlineText {}, screen)
+        if i == 0 { assert scene.a11y.speak(notes).starts_with("Notes, 1 open note,") }
+    }
+    for width in [222.0f32, 272.0, 370.0] {
+        s.workspace.media = width
+        scene.invalidate()
+        let _ = scene.step_with(s, mut sh, ui.OutlineText {}, screen)
+        let .Some(a) = scene.rect_of(assets) else { assert false; return }
+        let .Some(g) = scene.rect_of(global) else { assert false; return }
+        let .Some(n) = scene.rect_of(notes) else { assert false; return }
+        let .Some(h) = scene.rect_of(header.child("hide").child("hit")) else { assert false; return }
+        assert a.x+a.w <= g.x && g.x+g.w <= h.x && n.x+n.w <= h.x
+        assert n.y >= g.y+g.h || n.x >= g.x+g.w
+        if width == 222.0 { assert n.y > g.y }
+        if width == 370.0 { assert n.y == g.y }
+        setup_click(mut scene, mut s, notes)
+        let _ = scene.step_with(s, mut sh, ui.OutlineText {}, screen)
+        assert s.tab == .Notes && scene.a11y.speak(notes).starts_with("Notes, 12 open notes,")
+        assert scene.a11y.speak(test_project_panel().child("items")).starts_with("Notes,")
+        assert scene.a11y.speak(notes).contains("checked") && !scene.a11y.speak(assets).contains("checked")
+        assert s.left && s.past.is_empty()
+    }
+}

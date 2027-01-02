@@ -1,0 +1,105 @@
+namespace studio
+
+test "workspace dividers stay keyboard reachable after the Project panel in every dock" {
+    for dock in [Dock.Left, Dock.Right, Dock.Above] {
+        let .Some(s) = example() else { assert false; return }
+        s.workspace.dock = dock
+        let scene = ui.Scene.open<Action>(4096, 1400.0, 900.0)
+        scene.prefer(.Instant)
+        let sh = ui.FakeShell {}
+        let _ = scene.step_with(s, mut sh, ui.OutlineText {}, screen)
+        scene.input_with(mut s, .Focus { id: grip_id(.Media) }, screen, handle)
+        for next in [Split.Agent, Split.Timeline, Split.Agent, Split.Media] {
+            let back = scene.focused() == grip_id(.Timeline) || next == .Media
+            scene.input_with(mut s, .Key { key: .Tab, mods: ui.Mods { shift: back } }, screen, handle)
+            let _ = scene.step_with(s, mut sh, ui.OutlineText {}, screen)
+            assert scene.focused() == grip_id(next)
+        }
+        assert s.frame == 0 && s.past.is_empty() && s.workspace.resize is .Idle
+    }
+}
+
+test "workspace dividers never steal input in a dialog or expanded preview" {
+    let .Some(s) = example() else { assert false; return }
+    let scene = ui.Scene.open<Action>(4096, 1400.0, 900.0)
+    scene.prefer(.Instant)
+    let sh = ui.FakeShell {}
+    act(mut s, .Tool { tool: .Note })
+    let _ = scene.step_with(s, mut sh, ui.OutlineText {}, screen)
+    scene.input_with(mut s, .Down { x: 272.0, y: 280.0 }, screen, handle)
+    scene.input_with(mut s, .Move { x: 330.0, y: 280.0 }, screen, handle)
+    scene.input_with(mut s, .Up { x: 330.0, y: 280.0 }, screen, handle)
+    assert s.workspace.resize is .Idle && s.workspace.media == 272.0
+    act(mut s, .Dismiss)
+    act(mut s, .Full)
+    scene.invalidate()
+    let _ = scene.step_with(s, mut sh, ui.OutlineText {}, screen)
+    for split in [Split.Media, Split.Agent, Split.Timeline] { assert scene.rect_of(grip_id(split)).is_none() }
+    assert s.full && s.rev == 1 && s.past.is_empty()
+}
+
+test "workspace dividers leave each panel its entire content area in every dock" {
+    for dock in [Dock.Right, Dock.Left, Dock.Above] {
+        for width in [1050.0f32, 1400.0] {
+            let .Some(s) = example() else { assert false; return }
+            s.workspace.dock = dock
+            let height = if width < 1200.0 { 700.0f32 } else { 900.0f32 }
+            let scene = ui.Scene.open<Action>(4096, width, height+titlebar_height())
+            scene.prefer(.Instant)
+            let sh = ui.FakeShell {}
+            let _ = scene.step_with(s, mut sh, ui.OutlineText {}, screen)
+            let row = ui.Id.root().child("workspace").child("editor").child("workspace")
+            let deck = project_deck()
+            let .Some(media) = scene.rect_of(deck.child("library")) else { assert false; return }
+            let .Some(agent) = scene.rect_of(if dock == .Above { deck.child("agent") } else { row.child("agent") }) else { assert false; return }
+            let .Some(viewer) = scene.rect_of(deck.child("preview")) else { assert false; return }
+            let .Some(timeline) = scene.rect_of(row.child("desk").child("timeline")) else { assert false; return }
+            let .Some(transport) = scene.rect_of(deck.child("preview").child("transport")) else { assert false; return }
+            let .Some(vertical) = scene.rect_of(grip_id(.Media)) else { assert false; return }
+            let .Some(boundary) = scene.rect_of(grip_id(.Agent)) else { assert false; return }
+            let .Some(bottom) = scene.rect_of(grip_id(.Timeline)) else { assert false; return }
+            assert vertical.w == 7.0 && boundary.w == 7.0 && bottom.h == 7.0
+            assert bottom.y == timeline.y-4.0 && bottom.x == timeline.x && bottom.w == timeline.w
+            if dock == .Left { assert vertical.x == width-275.0 && boundary.x == 357.0 }
+            else { assert vertical.x == 268.0 && boundary.x == width-364.0 }
+            assert media.w == 272.0 && agent.w == 360.0 && viewer.w == width-632.0
+            assert viewer.y+viewer.h == timeline.y && media.y+media.h == timeline.y
+            assert transport.y+transport.h == timeline.y && timeline.h == 298.0
+            assert agent.y+agent.h == if dock == .Above { timeline.y } else { height+titlebar_height() }
+            if dock == .Left { assert agent.x+agent.w == viewer.x && viewer.x+viewer.w == media.x }
+            else { assert media.x+media.w == viewer.x && viewer.x+viewer.w == agent.x }
+        }
+    }
+}
+
+test "workspace dividers capture drags from both sides of a seam without activating the panel" {
+    for dock in [Dock.Right, Dock.Left, Dock.Above] {
+        for split in [Split.Media, Split.Agent, Split.Timeline] {
+            for offset in [-3.0f32, 2.0] {
+                let .Some(s) = example() else { assert false; return }
+                s.workspace.dock = dock
+                s.question.set("Keep my draft")
+                s.frame = 12
+                let scene = ui.Scene.open<Action>(4096, 1400.0, 900.0)
+                scene.prefer(.Instant)
+                let sh = ui.FakeShell {}
+                let _ = scene.step_with(s, mut sh, ui.OutlineText {}, screen)
+                let horizontal = split == .Timeline
+                let left = if split == .Media { dock != .Left } else { split == .Agent && dock == .Left }
+                let size: f32 = if split == .Media { 272.0 } else if horizontal { 298.0 } else { 360.0 }
+                let x = if horizontal { 633.0 } else if left { size+offset } else { 1400.0-size+offset }
+                let y = if horizontal { 602.0+offset } else { 314.0f32 }
+                let dx: f32 = if horizontal { 0.0 } else if left { 24.0 } else { -24.0 }
+                let dy: f32 = if horizontal { -24.0 } else { 0.0 }
+                scene.input_with(mut s, .Down { x, y }, screen, handle)
+                scene.input_with(mut s, .Move { x: x+dx, y: y+dy }, screen, handle)
+                assert s.workspace.resize is .Dragging { split: owner, .. } && owner == split
+                let _ = scene.step_with(s, mut sh, ui.OutlineText {}, screen)
+                scene.input_with(mut s, .Up { x: x+dx, y: y+dy }, screen, handle)
+                let now = match split { .Media => s.workspace.media, .Agent => s.workspace.agent, .Timeline => s.workspace.timeline }
+                assert now == size+24.0 && s.workspace.resize is .Idle
+                assert s.frame == 12 && s.rev == 1 && s.question.value == "Keep my draft" && s.past.is_empty()
+            }
+        }
+    }
+}

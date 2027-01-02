@@ -1,0 +1,174 @@
+namespace studio
+
+// Only the local history dialog can ask the broker to enumerate versions,
+// read a beat or reveal a movie. None of these requests accepts a path.
+@derive(std.Json)
+pub struct ExportReport {
+    version: str
+    created: str
+    portrait: bool
+    checks: Vec<str>
+    beats: Vec<i64>
+    previous: str = ""
+    current: str = ""
+}
+
+priv fn report_number(name: str) -> Option<i64> {
+    if !name.starts_with("v") || name.len() < 2 || name.len() > 20 { return .None }
+    for c in name[1..name.len()].chars() { if c < 48 || c > 57 { return .None } }
+    .Some(std.num.parse_i64(name[1..name.len()].clone()) ?? return .None)
+}
+
+priv fn report_dir(root: str, name: str) -> Option<str> needs { std.sys.Fs } {
+    if root.is_empty() || (!name.is_empty() && report_number(name).is_none()) { return .None }
+    let dir = native_path(root, "exports")
+    if !name.is_empty() { dir = native_path(dir, name) }
+    if (std.sys.Fs.lstat(dir) ?? return .None).kind != .Dir || (std.sys.Fs.resolve(dir) ?? "") != dir { return .None }
+    .Some(move dir)
+}
+
+priv fn report_file(root: str, name: str, leaf: str) -> Option<str> needs { std.sys.Fs } {
+    if name.is_empty() { return .None }
+    let path = native_path(report_dir(root, name) ?? return .None, leaf)
+    if !regular(path) || (std.sys.Fs.resolve(path) ?? "") != path { return .None }
+    .Some(move path)
+}
+
+// Like HistoryView, compare corresponding positions, including deleted
+// trailing items. Normalize V1 defaults and ignore JSON object key order.
+priv fn report_changes(before: std.json.Value, after: std.json.Value) -> str {
+    let parts = Vec.new<str>()
+    if prop(before, "portrait") != prop(after, "portrait") { parts.push("Aspect ratio changed") }
+    for key in ["assets", "clips", "notes", "markers"] {
+        let .List { items: a } = prop(before, key) else { continue }
+        let .List { items: b } = prop(after, key) else { continue }
+        let count = std.num.max(a.len(), b.len())
+        for i in 0..std.num.min(a.len(), b.len()) {
+            if same_policy(a[i], b[i]) { count -= 1 }
+        }
+        if count > 0 { parts.push("$count $key changed") }
+    }
+    if parts.is_empty() { "No timeline changes" } else { std.text.join(parts, " · ") }
+}
+
+priv fn parse_report(name: str, raw: str) -> Option<(ExportReport, std.json.Value)> {
+    let data = json(raw)
+    if report_number(name).is_none() || value(data, "version") != name || !unique_keys(data) { return .None }
+    let created = prop(data, "created").as_str() ?? return .None
+    let checks = std.json.decode<Vec<str>>(prop(data, "checks").encode()) ?? return .None
+    let beats = std.json.decode<Vec<i64>>(prop(data, "beats").encode()) ?? return .None
+    if created.len() > 64 || checks.len() > 6000 || beats.len() > 5000 { return .None }
+    for line in checks { if line.len() > 2048 { return .None } }
+    for at in beats { if at < 0 || at > 648000 { return .None } }
+    let doc = document(prop(data, "project").encode()) ?? return .None
+    if project(doc).is_none() { return .None }
+    let details = Vec.new<str>()
+    if (try data.get("sidecars")) is .Ok(sidecars) {
+        let formats = std.json.decode<Vec<str>>(prop(sidecars, "formats").encode()) ?? return .None
+        let source = value(sidecars, "source")
+        if !(source is "audio" | "markers") || formats.len() > 3 || sidecars.len() != 2 { return .None }
+        let seen = Set.new<str>()
+        for fmt in formats {
+            if !(fmt is "srt" | "vtt" | "txt") || seen.contains(fmt) { return .None }
+            seen.insert(fmt.clone())
+        }
+        let origin = if source == "audio" { "Local transcription" } else { "Imported transcript" }
+        details.push("${std.text.upper(std.text.join(formats, ", "))} · $origin")
+    }
+    if (try data.get("captionError")) is .Ok(error) {
+        let text = error.as_str() ?? return .None
+        if text.len() > 2048 { return .None }
+        if !text.is_empty() { details.push("MP4 only. $text") }
+    }
+    for line in checks { details.push(line.clone()) }
+    .Some((ExportReport { version: name.clone(), created, portrait: doc.cut.portrait,
+        checks: move details, beats: move beats }, json(std.json.encode(doc))))
+}
+
+// Scan incrementally between broker tasks. Retain just the adjacent project
+// and the current snapshot; the window gets summaries, never old projects.
+priv struct ReportScan {
+    ticket: u64
+    current: std.json.Value
+    names: Vec<str>
+    newer: std.json.Value = .Null
+    rows: Vec<ExportReport> = []
+    bytes: u64 = 0
+}
+
+priv fn begin_reports(root: str, ticket: u64, current: std.json.Value) -> Option<ReportScan> needs { std.sys.Fs } {
+    let names = Vec.new<str>()
+    let dir = native_path(root, "exports")
+    if std.sys.Fs.exists(dir) ?? return .None {
+        let entries = std.sys.Fs.list(report_dir(root, "") ?? return .None) ?? return .None
+        for entry in entries {
+            if report_number(entry.name).is_some() { names.push(entry.name.clone()) }
+        }
+        names.sort_by_key { name => report_number(name) ?? 0 }
+    }
+    .Some(ReportScan { ticket, current: current.clone(), names: move names })
+}
+
+priv fn add_report(mut scan: ReportScan, move item: ExportReport, move snapshot: std.json.Value) {
+    let n = scan.rows.len()
+    if n > 0 {
+        scan.rows[n-1].previous = "Since ${item.version} · ${report_changes(snapshot, scan.newer)}"
+    }
+    item.current = "Since this export · ${report_changes(snapshot, scan.current)}"
+    scan.newer = move snapshot
+    scan.bytes += std.json.encode(item).len()+256
+    scan.rows.push(move item)
+}
+
+// Convert each saved instant using the device's offset on that date. Only
+// the summary changes; report.json retains its original RFC 3339 timestamp.
+priv fn local_export_time(created: str) -> str needs { std.sys.Clock } {
+    let instant = std.time.parse_rfc3339(created) ?? return created.clone()
+    let date = std.time.local(instant) ?? return created.clone()
+    std.time.format_civil(date, "%F %T")
+}
+
+priv fn scan_reports(mut scan: ReportScan, root: str) -> bool needs { std.sys.Fs, std.sys.Clock } {
+    let end = std.sys.Clock.now()+5_000_000
+    while !scan.names.is_empty() && scan.bytes <= 8388608 {
+        if std.sys.Clock.now() >= end { return false }
+        let name = scan.names.pop() ?? return true
+        let file = report_file(root, name, "report.json") ?? continue
+        let raw = bounded_file(file, 16777216) ?? continue
+        let .Some((row, snapshot)) = parse_report(name, raw) else { continue }
+        row.created = local_export_time(row.created)
+        add_report(mut scan, move row, move snapshot)
+    }
+    true
+}
+
+priv fn reveal_movie(b: Broker, name: str) -> bool needs { std.sys.Fs, std.sys.Process, std.sys.Env } {
+    let path = report_file(b.root, name, "video.mp4") ?? return false
+    (ask_panel(b.session, "revealMovie", path) ?? "") == "yes"
+}
+
+priv fn serve_reports(b: Broker, move pending: Option<ReportScan>) -> Option<ReportScan>
+    needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Env } {
+    let dir = b.session
+    if (try std.sys.Fs.rename("$dir/reports-in", "$dir/reports-read")).is_ok() {
+        pending = .None
+        let data = json(take("$dir/reports-read") ?? return .None)
+        let ticket = prop(data, "ticket").as_u64() ?? return .None
+        match value(data, "op") {
+            "list" => {
+                pending = begin_reports(b.root, ticket, prop(data, "current"))
+                if pending.is_none() { let _ = write("$dir/reports-out", "{\"ticket\":$ticket}") }
+            },
+            "show" => {
+                let ok = reveal_movie(b, value(data, "version"))
+                let _ = write("$dir/reports-out", "{\"ticket\":$ticket,\"shown\":$ok}")
+            },
+            _ => {},
+        }
+    }
+    let scan = move pending ?? return .None
+    if !scan_reports(mut scan, b.root) { return .Some(move scan) }
+    let rows = if scan.bytes <= 8388608 { std.json.encode(scan.rows) } else { "null" }
+    let _ = write("$dir/reports-out", "{\"ticket\":${scan.ticket},\"rows\":$rows}")
+    .None
+}

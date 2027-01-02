@@ -1,0 +1,142 @@
+namespace studio
+
+priv fn timeline_bar() -> ui.Id {
+    ui.Id.root().child("workspace").child("editor").child("workspace").child("desk").child("timeline").child("bar")
+}
+
+test "manual editor controls leave a collapsed Agent and unsent question alone" {
+    let .Some(s) = example() else { assert false; return }
+    s.panel = .Chat
+    s.right = false
+    s.question.set("Keep this question")
+    let scene = ui.Scene.open<Action>(4096, 1400.0, 900.0)
+    scene.prefer(.Instant)
+    setup_click(mut scene, mut s, timeline_bar().child("review"))
+    assert !s.right && s.panel == .Chat && s.popup is .Closed
+    assert s.question.value == "Keep this question" && s.dialogue.turns.is_empty()
+    let toolbar = ui.Id.root().child("workspace").child("editor").child("toolbar")
+    setup_click(mut scene, mut s, toolbar.child("history"))
+    assert !s.right && s.panel == .Chat && s.popup is .Tool { tool: .History }
+    assert s.question.value == "Keep this question" && s.dialogue.turns.is_empty()
+}
+
+test "manual editor review is disabled without a cut, opens after a split and disables again on undo" {
+    for width in [900.0f32, 1400.0f32] {
+        let .Some(s) = example() else { assert false; return }
+        s.panel = .Chat
+        s.question.set("How long is this?")
+        let scene = ui.Scene.open<Action>(4096, width, 720.0)
+        scene.prefer(.Instant)
+        let sh = ui.FakeShell {}
+        let review = timeline_bar().child("review")
+        let scan = timeline_bar().child("pauses")
+        let _ = scene.step_with(s, mut sh, ui.OutlineText {}, screen)
+        assert scene.a11y.speak(review.child("hit")).contains("No timeline cuts") && scene.rect_of(scan.child("hit")).is_some()
+        act(mut s, .Tool { tool: .Cuts })
+        assert s.popup is .Closed
+        act(mut s, .Position { index: 0, frame: 60 })
+        act(mut s, .Edit { op: "split" })
+        setup_click(mut scene, mut s, review.child("hit"))
+        assert s.popup is .Tool { tool: .Cuts } && boundaries(s).len() == 1
+        assert s.panel == .Chat && s.right && s.frame == 60 && s.rev == 2
+        assert s.chat is .Idle && s.question.value == "How long is this?" && s.dialogue.turns.is_empty()
+        act(mut s, .Edit { op: "remove" })
+        act(mut s, .Ask)
+        assert s.rev == 2 && s.chat is .Idle
+        act(mut s, join_event(s, .Play))
+        let _ = scene.step_with(s, mut sh, ui.OutlineText {}, screen)
+        scene.input_with(mut s, .Key { key: .Escape }, screen, handle)
+        assert s.popup is .Closed && s.audition is .Idle && s.playback == .Paused
+        assert s.panel == .Chat && s.question.value == "How long is this?"
+        act(mut s, .Undo)
+        setup_click(mut scene, mut s, review)
+        assert s.popup is .Closed && scene.a11y.speak(review.child("hit")).contains("No timeline cuts")
+        act(mut s, .Edit { op: "trim" })
+        setup_click(mut scene, mut s, review.child("hit"))
+        assert s.popup is .Tool { tool: .Cuts } && boundaries(s)[0].skipped == 1
+        act(mut s, join_event(s, .Restore))
+        assert s.popup is .Tool { tool: .Cuts } && boundaries(s).is_empty()
+        act(mut s, .Undo)
+        assert s.popup is .Tool { tool: .Cuts } && boundaries(s)[0].skipped == 1
+    }
+}
+
+test "manual editor disables both controls on an empty timeline and keeps pause scans separate" {
+    let .Some(s) = example() else { assert false; return }
+    s.right = false
+    let scene = ui.Scene.open<Action>(4096, 1400.0, 900.0)
+    scene.prefer(.Instant)
+    let scan = timeline_bar().child("pauses")
+    setup_click(mut scene, mut s, scan.child("hit"))
+    assert scanning(s) && s.popup is .Closed && s.chat is .Idle && !s.right
+    act(mut s, .CancelScan)
+    assert s.messages.is_empty() && s.dialogue.turns.is_empty()
+    act(mut s, .Select { index: 0 })
+    act(mut s, .Edit { op: "mute" })
+    setup_click(mut scene, mut s, scan)
+    assert s.work is .Idle && scene.rect_of(scan.child("hit")).is_none()
+    act(mut s, .Edit { op: "remove" })
+    assert s.project.cut.clips.is_empty()
+    setup_click(mut scene, mut s, timeline_bar().child("review"))
+    assert scene.rect_of(scan.child("hit")).is_none() && scene.a11y.speak(cut_trigger_id()).contains("No timeline cuts")
+    assert s.popup is .Closed && !s.right && s.dialogue.turns.is_empty()
+}
+
+test "manual editor dialogs never navigate the Agent or replace its draft" {
+    for right in [true, false] {
+        let .Some(s) = example() else { assert false; return }
+        s.right = right
+        s.panel = .Chat
+        s.question.set("Unsent")
+        act(mut s, .Position { index: 0, frame: 45 })
+        for tool in [EditorTool.Clip, .History, .Summary, .Preferences, .Speech, .Shortcuts, .Note, .Card, .Beat] {
+            act(mut s, .Tool { tool })
+            assert s.popup is .Tool { tool: current } && current == tool
+            act(mut s, .Panel { panel: .Agent })
+            act(mut s, .Question { text: "Replace draft" })
+            if tool == .Note || tool == .Beat { enter_note(mut s, "Discard this") }
+            else { act(mut s, .Input { value: "Discard this" }) }
+            act(mut s, .Dismiss)
+            assert s.popup is .Closed && s.panel == .Chat && s.right == right
+            assert s.question.value == "Unsent" && s.input.is_empty() && s.chat is .Idle && s.rev == 1
+            assert s.notes.form.body.field.value.is_empty()
+        }
+        act(mut s, .Tool { tool: .Clip })
+        act(mut s, .Edit { op: "trim" })
+        assert s.popup is .Closed && duration(s) == 119
+        for tool in [EditorTool.Note, .Beat, .Card] {
+            act(mut s, .Tool { tool })
+            if tool == .Note || tool == .Beat { act(mut s, .Note { id: s.notes.form.body.id.clone(), event: .Save }) }
+            else { act(mut s, .InsertText) }
+            assert s.popup is .Tool { .. }
+            if tool == .Note || tool == .Beat {
+                enter_note(mut s, "Overview")
+                act(mut s, .Note { id: s.notes.form.body.id.clone(), event: .Save })
+            } else {
+                act(mut s, .Input { value: "Overview" })
+                act(mut s, .InsertText)
+            }
+            assert s.popup is .Closed && s.panel == .Chat && s.right == right && s.input.is_empty()
+        }
+        assert s.project.cut.notes[0].text == "Overview" && s.project.cut.markers[0].text == "Overview"
+        assert s.project.cut.clips.len() == 2 && s.rev == 5 && s.dialogue.turns.is_empty() && s.question.value == "Unsent"
+    }
+}
+
+test "approved MCP cut review replaces a previous decline without reopening the Agent" {
+    let .Some(s) = example() else { assert false; return }
+    s.right = false
+    s.panel = .Chat
+    s.question.set("Leave this unsent")
+    s.project.cut.clips[0].frames = 90
+    let args = r#"{"action":"timelineCuts","revision":1}"#
+    assert !submit_tool(mut s, "request_action", args).error
+    act(mut s, .Decide { approve: false })
+    assert s.popup is .Closed && s.status == "Declined proposal"
+    assert !submit_tool(mut s, "request_action", args).error
+    assert s.review is .Pending { .. } && s.status == "Review MCP request"
+    act(mut s, .Decide { approve: true })
+    assert s.popup is .Tool { tool: .Cuts } && s.status == "MCP request approved"
+    assert s.rev == 1 && !s.right && s.panel == .Chat && s.question.value == "Leave this unsent"
+    assert s.dialogue.turns.is_empty() && s.messages.is_empty()
+}

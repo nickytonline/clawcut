@@ -1,0 +1,133 @@
+namespace studio
+
+priv fn enter_note(mut s: Editor, text: str) {
+    act(mut s, .Note { id: s.notes.form.body.id.clone(), event: .Edit { change: ui.FieldChange { operation: .Type,
+        text: text.clone(), selection: s.notes.form.body.field.selection } } })
+}
+
+test "Add note displays optional end and clip pin controls and leaves the project untouched on cancel" {
+    let .Some(s) = example() else { assert false; return }
+    act(mut s, .Position { index: 0, frame: 30 })
+    let scene = ui.Scene.open<Action>(4096, 1120.0, 720.0)
+    scene.prefer(.Instant)
+    let sh = ui.FakeShell {}
+    let paper = ui.Id.root().child("workspace").child("tool").child("paper")
+    let _ = scene.step_with(s, mut sh, ui.OutlineText {}, screen)
+    scene.input_with(mut s, .Key { key: .Char { ch: 110 } }, screen, handle)
+    let _ = scene.step_with(s, mut sh, ui.OutlineText {}, screen)
+    assert s.popup is .Tool { tool: .Note }
+    assert scene.focused() == paper.child("entry").child("text")
+    assert scene.rect_of(paper.child("end")).is_some()
+    setup_click(mut scene, mut s, paper.child("pin").child("hit"))
+    scene.input_with(mut s, .Key { key: .Escape }, screen, handle)
+    assert s.popup is .Closed && s.rev == 1 && s.past.is_empty() && s.frame == 30
+}
+
+test "Add note guards the range and saves either a range or a clip link in one undo step" {
+    for pin in [true, false] {
+        let .Some(s) = example() else { assert false; return }
+        s.left = false
+        s.question.set("Unsent")
+        act(mut s, .Position { index: 0, frame: 30 })
+        let scene = ui.Scene.open<Action>(4096, 1120.0, 720.0)
+        scene.prefer(.Instant)
+        let sh = ui.FakeShell {}
+        let paper = ui.Id.root().child("workspace").child("tool").child("paper")
+        let add = paper.child("actions").child("add").child("hit")
+        let _ = scene.step_with(s, mut sh, ui.OutlineText {}, screen)
+        scene.input_with(mut s, .Key { key: .Char { ch: 110 } }, screen, handle)
+        let _ = scene.step_with(s, mut sh, ui.OutlineText {}, screen)
+        assert scene.rect_of(add).is_none()
+        let text = ""
+        for i in 0..80 { text.push("声") }
+        enter_note(mut s, text)
+        scene.input_with(mut s, .Key { key: .Enter }, screen, handle)
+        enter_note(mut s, "Narration")
+        for value in ["29", "-1", "01.5", "648001"] {
+            act(mut s, .Note { id: NEW_NOTE, event: .End { value: value.clone() } })
+            act(mut s, .Note { id: NEW_NOTE, event: .Save })
+            assert s.project.cut.notes.is_empty() && s.rev == 1 && !form_error(s).is_empty()
+        }
+        act(mut s, .Note { id: NEW_NOTE, event: .End { value: "65" } })
+        let toggle = paper.child("pin").child("hit")
+        setup_click(mut scene, mut s, toggle)
+        assert s.notes.form.target is .Pinned { .. }
+        if !pin {
+            setup_click(mut scene, mut s, toggle)
+            assert s.notes.form.target is .Timeline && s.notes.form.end == "65"
+        }
+        setup_click(mut scene, mut s, add)
+        let _ = scene.step_with(s, mut sh, ui.OutlineText {}, screen)
+        assert s.popup is .Closed && s.left && s.tab == .Notes && s.rev == 2 && s.past.len() == 1
+        assert s.project.cut.notes.len() == 1 && s.question.value == "Unsent" && s.frame == 30
+        let note = s.project.cut.notes[0]
+        assert note.text == "$text\nNarration" && note.at == 30 && note.status == "open"
+        assert current_note(s.notes) == note.id && scene.focused() == note_list().child(note.id).child("summary").child("hit")
+        if pin { assert note.clip == selected_id(s) && note.end.is_none() }
+        else { assert note.clip.is_none() && note.end == .Some(65) }
+        act(mut s, .Undo)
+        assert s.project.cut.notes.is_empty() && s.notes.selection is .None
+        act(mut s, .Redo)
+        assert s.project.cut.notes.len() == 1 && s.project.cut.notes[0].clip.is_some() == pin
+    }
+}
+
+test "Add note keeps the inline draft independent and ignores late input after cancellation" {
+    let .Some(s) = example() else { assert false; return }
+    s.project.cut.notes = [clawcut.Note { id: "native-1-a", at: 15, text: "Existing" }]
+    act(mut s, .Note { id: "native-1-a", event: .Open })
+    act(mut s, .Note { id: "native-1-a", event: .Compose { event: .Break } })
+    let before = s.notes.drafts[0].field.value.clone()
+    let scene = ui.Scene.open<Action>(4096, 1000.0, 650.0)
+    let sh = ui.FakeShell {}
+    scene.prefer(.Instant)
+    let _ = scene.step_with(s, mut sh, ui.OutlineText {}, screen)
+    let mods = ui.Mods { cmd: true }
+    for cancel in [true, false] {
+        ui.dispatch_with(mut scene, mut s, .Tool { tool: .Note }, screen, handle)
+        let _ = scene.step_with(s, mut sh, ui.OutlineText {}, screen)
+        let paper = ui.Id.root().child("workspace").child("tool").child("paper")
+        assert scene.rect_of(paper.child("pin")).is_none()
+        assert s.notes.form.body.field.value.is_empty() && s.notes.form.end.is_empty()
+        assert capture_frame(false, s.popup) is .Private
+        scene.clipboard = "First line\nSecond line"
+        scene.input_with(mut s, .Key { key: .Char { ch: 118 }, mods }, screen, handle)
+        assert s.notes.form.body.paste.is_some()
+        if cancel {
+            scene.input_with(mut s, .Key { key: .Escape }, screen, handle)
+            paste_into_note(mut s.notes.form.body, scene.clipboard, mut s.status)
+            act(mut s, .Note { id: NEW_NOTE, event: .Save })
+            assert s.popup is .Closed && s.past.is_empty() && s.project.cut.notes.len() == 1
+            assert s.notes.form.body.field.value.is_empty() && editing_note(s.notes, "native-1-a")
+        } else {
+            paste_into_note(mut s.notes.form.body, scene.clipboard, mut s.status)
+            scene.invalidate()
+            let _ = scene.step_with(s, mut sh, ui.OutlineText {}, screen)
+            scene.input_with(mut s, .Key { key: .Enter, mods }, screen, handle)
+            assert s.popup is .Closed && s.past.len() == 1 && s.project.cut.notes.len() == 2
+            assert s.project.cut.notes[1].text == scene.clipboard && s.project.cut.notes[1].id != "native-1-a"
+        }
+        assert s.notes.drafts.len() == 1 && s.notes.drafts[0].field.value == before
+        assert s.project.cut.notes[0].text == "Existing" && s.frame == 15
+    }
+}
+
+test "Add note rejects a stale pin and a full project without losing the draft" {
+    let .Some(s) = example() else { assert false; return }
+    act(mut s, .Position { index: 0, frame: 30 })
+    act(mut s, .Tool { tool: .Note })
+    enter_note(mut s, "Review")
+    act(mut s, .Note { id: NEW_NOTE, event: .TogglePin })
+    s.selection = []
+    act(mut s, .Note { id: NEW_NOTE, event: .Save })
+    assert !form_error(s).is_empty() && s.project.cut.notes.is_empty()
+    act(mut s, .Note { id: NEW_NOTE, event: .TogglePin })
+    for i in 0..500 {
+        s.project.cut.notes.push(clawcut.Note { id: "note-$i", text: "Review item $i", at: 0 })
+    }
+    act(mut s, .Note { id: NEW_NOTE, event: .Save })
+    assert s.project.cut.notes.len() == 500 && s.rev == 1 && s.past.is_empty()
+    assert s.notes.form.body.field.value == "Review" && s.popup is .Tool { tool: .Note }
+    act(mut s, .Dismiss)
+    assert s.notes.form.body.field.value.is_empty() && s.popup is .Closed
+}

@@ -1,0 +1,104 @@
+namespace studio
+
+// A public grant can never satisfy a private request. Only the desktop
+// resolves a directly named site; the OpenShell proxy must independently
+// match its address, port, method and path before the guest can make a GET.
+@derive(std.Json, Eq)
+@std.Json(deny_unknown_fields)
+pub struct SitePin { origin: str, address: str }
+
+priv fn site_origin(url: std.url.Url) -> str {
+    let port = if url.port is .Some(n) { ":$n" } else { "" }
+    "${url.scheme}://${url.host}$port"
+}
+
+priv fn site_host(host: str) -> str {
+    if host.starts_with("[") && host.ends_with("]") { return host[1..host.len()-1].clone() }
+    host.clone()
+}
+
+priv fn private_address(text: str) -> Option<str> {
+    // RFC 1918 (10/8, 172.16/12, 192.168/16) and RFC 4193 (fc00::/7).
+    if (try std.sys.Ipv4Addr.parse(text)) is .Ok(ip) {
+        if ip.addr >> 24 == 10 || ip.addr >> 20 == 0xac1 || ip.addr >> 16 == 0xc0a8 {
+            return .Some(ip.text())
+        }
+    } else if (try std.sys.Ipv6Addr.parse(text)) is .Ok(ip) && ip.hi >> 57 == 126 {
+        return .Some(ip.text())
+    }
+    .None
+}
+
+priv fn local_suffix(host: str) -> bool {
+    host.ends_with(".lan") || host.ends_with(".local") || host.ends_with(".internal") ||
+        host.ends_with(".home.arpa") || host.ends_with(".localhost") || host.ends_with(".openshell")
+}
+
+priv fn local_hostname(host: str) -> bool {
+    if host.len() > 253 || host == "localhost" || host == "openshell" || host == "invalid" ||
+        host.ends_with(".localhost") || host.ends_with(".openshell") || host.ends_with(".invalid") ||
+        host == "host.docker.internal" || host == "gateway.docker.internal" ||
+        host == "host.openshell.internal" || host == "gateway.openshell.internal" { return false }
+    if host.contains(".") && !local_suffix(host) { return false }
+    for label in host.split(".") {
+        if label.is_empty() || label.len() > 63 || label.starts_with("-") || label.ends_with("-") { return false }
+        for c in label.chars() {
+            if !(c == 45 || c >= 48 && c <= 57 || c >= 97 && c <= 122) { return false }
+        }
+    }
+    true
+}
+
+// DNS names may also resolve exclusively to private addresses. Only a
+// successful all-private lookup can authorize HTTP or a non-default port.
+priv fn agent_url(raw: str, base: str = "") -> Option<std.url.Url> {
+    if raw.is_empty() || raw.len() > 2048 || raw.contains("\\") { return .None }
+    for c in raw.chars() { if c < 32 || c >= 127 && c <= 159 { return .None } }
+    let url = if base.is_empty() { std.url.parse(raw) ?? return .None }
+        else { std.url.resolve(base, raw) ?? return .None }
+    if !(url.scheme == "https" || url.scheme == "http") || !url.userinfo.is_empty() ||
+        !literal_path(url.path) || url.text.len() > 2048 { return .None }
+    if url.port is .Some(n) {
+        match n { 0 | 2375 | 2376 | 2379 | 2380 | 6443 | 10250 | 10255 | 11434 | 17670 => return .None, _ => {} }
+    }
+    if !public_host(url.host) && !local_hostname(url.host) && private_address(site_host(url.host)).is_none() { return .None }
+    if url.fragment.is_some() {
+        let end = url.text.find_from("#", 0) ?? return .None
+        url.text = url.text[0..end].clone()
+        url.fragment = .None
+    }
+    .Some(move url)
+}
+
+priv fn same_site(raw: str, base: std.url.Url) -> Option<std.url.Url> {
+    let url = agent_url(raw, base.text) ?? return .None
+    if site_origin(url) != site_origin(base) { return .None }
+    .Some(move url)
+}
+
+priv fn site_candidate(url: std.url.Url, answers: Vec<str>) -> Option<SitePin> {
+    if answers.is_empty() || answers.len() > 128 { return .None }
+    let host = site_host(url.host)
+    let address = ""
+    for item in answers {
+        let ip = private_address(item) ?? return .None
+        if address.is_empty() || !ip.contains(":") && address.contains(":") ||
+            ip.contains(":") == address.contains(":") && ip < address { address = ip.clone() }
+    }
+    if private_address(host) is .Some(literal) && literal != address { return .None }
+    .Some(SitePin { origin: site_origin(url), address: move address })
+}
+
+priv fn valid_site(pin: SitePin) -> bool {
+    let url = agent_url(pin.origin) ?? return false
+    site_origin(url) == pin.origin && site_candidate(url, [pin.address.clone()]) == .Some(pin.clone())
+}
+
+priv fn pinned_policy(url: std.url.Url, pin: SitePin) -> Option<std.json.Value> {
+    if !valid_site(pin) || site_origin(url) != pin.origin || !literal_path(url.path) { return .None }
+    let host = site_host(url.host)
+    let port = url.port ?? (if url.scheme == "http" { 80u16 } else { 443u16 })
+    let bits = if pin.address.contains(":") { "128" } else { "32" }
+    let endpoint = "{\"host\":${std.json.encode(host)},\"port\":$port,\"allowed_ips\":[\"${pin.address}/$bits\"],\"protocol\":\"rest\",\"enforcement\":\"enforce\",\"rules\":[{\"allow\":{\"method\":\"GET\",\"path\":${std.json.encode(url.path)}}}]}"
+    .Some(json("{\"approved_site\":{\"name\":\"approved_site\",\"endpoints\":[$endpoint],\"binaries\":[{\"path\":\"/usr/local/bin/node\"}]}}"))
+}

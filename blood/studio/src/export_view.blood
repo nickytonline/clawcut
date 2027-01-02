@@ -1,0 +1,229 @@
+namespace studio
+
+priv fn export_key() -> str {
+    if std.os.target() == .MacOs { "⌘ E" } else { "Ctrl+E" }
+}
+
+priv fn export_button_enabled(s: Editor) -> bool {
+    s.storage == .Idle && s.work is .Idle && s.review is .Idle && s.popup is .Closed
+}
+
+priv fn export_button(mut v: ui.View<Action>, s: Editor) {
+    let busy = exporting(s)
+    let available = export_button_enabled(s)
+    if menu_enabled(s, .Export) {
+        v.key(.Char { ch: 101 }, ui.Mods { cmd: true }, .Export)
+        v.key(.Char { ch: 101 }, ui.Mods { ctrl: true }, .Export)
+    }
+    if !busy && s.status.starts_with("Export") && v.width() >= 1200.0 { label(mut v, s, s.status, 12.0, 1, DIM) }
+    button(mut v, s, "export", "Export video (${export_key()})", "Download", .Export,
+        if busy { 116.0 } else { 86.0 }, 32.0, if busy { "Exporting…" } else { "Export" }, CONTROL, OUTLINE, 15.0, available)
+}
+
+priv fn export_field_key(field: ExportField) -> str {
+    match field { .Resolution => "resolution", .Fps => "fps", .Captions => "source" }
+}
+
+priv fn export_focus(previous: Storage, current: Storage, mut cmds: ui.Cmds<Action>) {
+    let .ExportDialog { draft } = current else { return }
+    let root = ui.Id.root().child("workspace").child("export-dialog")
+    let paper = root.child("center").child("paper")
+    if draft.menu is .Open { index, .. } {
+        cmds.focus(root.child("list").child("anchor").child("options").child("item-$index"))
+    } else if previous is .ExportDialog { draft: old } {
+        if old.menu is .Open { field, .. } { cmds.focus(paper.child(export_field_key(field)).child("hit")) }
+    } else { cmds.focus(paper.child("title").child("close").child("hit")) }
+}
+
+priv fn export_option(s: Editor, field: ExportField, index: i64) -> str {
+    match export_item(field, index) {
+        .Size { size } => {
+            let name = resolution(size)
+            let format = target(name, 60, s.project.cut.portrait, false)
+            let width = prop(format, "width").as_i64() ?? 0
+            let height = prop(format, "height").as_i64() ?? 0
+            let preferred = if name == s.resolution { " (default)" } else { "" }
+            "$name · $width × $height$preferred"
+        },
+        .Rate { fps } => if fps == 60 { "60 fps (default)" } else { "30 fps" },
+        .Source { source } => if source == .Audio { "Transcribe video audio" } else { "Imported transcript" },
+        _ => "",
+    }
+}
+
+priv fn export_hit(mut v: ui.View<Action>, label: str, event: ExportAction) {
+    let action = Action.ConfigureExport { event }
+    hit(mut v, label, action.clone())
+    v.on_key(.Enter, ui.Mods {}, action.clone())
+    v.on_key(.Space, ui.Mods {}, move action)
+}
+
+priv fn export_gap(mut v: ui.View<Action>, key: str, height: f32) {
+    v.rect(key, ui.Box { h: fixed(height) })
+}
+
+priv fn export_select(mut v: ui.View<Action>, s: Editor, draft: ExportDraft, field: ExportField) {
+    let key = export_field_key(field)
+    let title = match field { .Resolution => "Resolution", .Fps => "Frame rate", .Captions => "Caption source" }
+    let text = export_option(s, field, export_index(draft, field))
+    v.row("$key-label", ui.Box { h: fixed(19.5), align: .Center }) { mut v => label(mut v, s, title, 13.0, 0) }
+    export_gap(mut v, "$key-gap", 6.0)
+    let style = v.style(ui.Style { bg: color(if dark_appearance(s) { 0x141518u32 } else { WHITE }),
+        border: ink(s, OUTLINE), border_w: 1.0, radius: 6.0 })
+    v.stack(key, ui.Box { h: fixed(37.0), style }) { mut v =>
+        v.row("face", ui.Box { h: .Fill, pad: ui.Insets { left: 14.0, right: 3.0 }, align: .Center }) { mut v =>
+            label(mut v, s, text, 12.0, 0)
+            v.rect("space", ui.Box { w: .Fill })
+            icon(mut v, s, "ChevronDown", 13.0)
+        }
+        export_hit(mut v, "$title · $text", .Open { field })
+        v.on_key(.Down, ui.Mods {}, .ConfigureExport { event: .Open { field } })
+        v.on_key(.Up, ui.Mods {}, .ConfigureExport { event: .Open { field } })
+    }
+    export_gap(mut v, "$key-after", 15.0)
+}
+
+priv fn export_options_menu(mut v: ui.View<Action>, s: Editor, field: ExportField, index: i64, top: f32) {
+    let count = export_items(field)
+    let dismiss = Action.ConfigureExport { event: .Dismiss }
+    let height = 8.0+count.to_f32()*31.0
+    let y = std.num.clamp(top-31.0*index.to_f32(), 4.0, v.height()-height-4.0)
+    v.stack("list", ui.Box { h: .Fill, style: v.style(ui.Style { overlay: true }) }) { mut v =>
+        v.key(.Escape, ui.Mods {}, dismiss.clone())
+        v.key(.Tab, ui.Mods {}, dismiss.clone())
+        v.key(.Tab, ui.Mods { shift: true }, dismiss.clone())
+        v.button_box("dismiss", "Close choices", .Fill, .Fill,
+            v.style(ui.Style { bg: color(TRANSPARENT), color: color(TRANSPARENT) }), move dismiss)
+        v.col("anchor", ui.Box { h: .Fill, align: .Center, pad: ui.Insets { top: y } }) { mut v =>
+            let style = v.style(ui.Style { bg: ink(s, WHITE), border: ink(s, OUTLINE), border_w: 1.0,
+                shadow_alpha: 0.24, shadow_blur: 12.0, shadow_dy: 4.0, radius: 7.0 })
+            v.col("options", ui.Box { w: fixed(379.0), h: fixed(height), pad: ui.Insets.all(4.0), style }) { mut v =>
+                for i in 0..count.to_u64() {
+                    let at = i.to_i64()
+                    let st = v.style(ui.Style { bg: ink(s, if at == index { SELECTED } else { WHITE }),
+                        hover_bg: ink(s, CONTROL), radius: 4.0, font: face(12.0, 1), color: ink(s, TEXT) })
+                    let pick = Action.ConfigureExport { event: .Pick { index: at } }
+                    v.button_box("item-$at", export_option(s, field, at), .Fill, fixed(31.0), st, pick.clone())
+                    v.on_key(.Enter, ui.Mods {}, pick.clone())
+                    v.on_key(.Space, ui.Mods {}, move pick)
+                    v.on_key(.Down, ui.Mods {}, .ConfigureExport { event: .Highlight { index: at+1 } })
+                    v.on_key(.Up, ui.Mods {}, .ConfigureExport { event: .Highlight { index: at-1 } })
+                    v.on_key(.Home, ui.Mods {}, .ConfigureExport { event: .Highlight { index: 0 } })
+                    v.on_key(.End, ui.Mods {}, .ConfigureExport { event: .Highlight { index: count-1 } })
+                }
+            }
+        }
+    }
+}
+
+priv fn export_check(mut v: ui.View<Action>, s: Editor, key: str, title: str, event: ExportAction, checked: bool, enabled: bool) {
+    check_box(mut v, s, key, title, .ConfigureExport { event }, checked, enabled)
+    export_gap(mut v, "$key-after", 15.0)
+}
+
+priv fn caption_message(s: Editor, sources: clawcut.Captions, draft: ExportDraft) -> (str, f32) {
+    if sources.markers && draft.source == .Markers {
+        return ("Uses the imported transcript at its original timeline times.", 20.8)
+    }
+    if !sources.audio { return ("Add audio or import a timed transcript to include these files.", 20.8) }
+    let total = prop(s.speech, "total").as_i64() ?? 0
+    if total == 0 || value(s.speech, "revision") != s.version {
+        return ("For additional files, Whisper transcribes the finished audio on this device. This takes extra time.", 41.6)
+    }
+    if prop(s.speech, "done").as_i64() == .Some(total) {
+        return ("Dialogue processed. Export reuses local timings when possible. Overlapping speech or missing cues require a pass on the finished mix.", 62.4)
+    }
+    ("Transcript incomplete. For additional files, Whisper will transcribe the finished mix locally.", 41.6)
+}
+
+priv fn export_control(mut v: ui.View<Action>, s: Editor, key: str, title: str, event: ExportAction, width: f32) {
+    v.stack(key, ui.Box { w: fixed(width), h: fixed(32.0), style: paint(mut v, s, CONTROL, 6.0, OUTLINE) }) { mut v =>
+        v.row("face", ui.Box { h: .Fill, align: .Center, justify: .Center }) { mut v =>
+            label(mut v, s, title, 12.0, if event == .ChooseDestination { 2 } else { 0 })
+        }
+        export_hit(mut v, title, event)
+    }
+}
+
+priv fn export_dialog(mut v: ui.View<Action>, s: Editor, draft: ExportDraft) {
+    let sources = caption_sources(s)
+    let available = sources.audio || sources.markers
+    let remember = resolution(draft.size) != s.resolution
+    let choice = caption_choice(sources, draft)
+    let (message, lines) = caption_message(s, sources, draft)
+    // The form uses the same line boxes, label margins and 85vh scroll limit as Electron.
+    let extra = if remember { 34.5f32 } else { 0.0f32 }
+    let size = 507.3+lines+extra+(if choice { 71.5 } else { 0.0 })-(if available { 0.0 } else { 12.5 })
+    let height = std.num.min(v.height()*0.85, size)
+    let dark = dark_appearance(s)
+    let shade = v.style(ui.Style { overlay: true, bg: .Some(if dark { ui.Color.from_rgb(0x07080a, 0.62) }
+        else { ui.Color.from_rgb(0x172238, 0.35) }) })
+    v.stack("export-dialog", ui.Box { h: .Fill, style: shade }) { mut v =>
+        if draft.menu is .Closed {
+            v.key(.Escape, ui.Mods {}, .ConfigureExport { event: .Cancel })
+            v.key(.Enter, ui.Mods { cmd: true }, .ConfigureExport { event: .ChooseDestination })
+            v.key(.Enter, ui.Mods { ctrl: true }, .ConfigureExport { event: .ChooseDestination })
+        }
+        v.col("center", ui.Box { h: .Fill, align: .Center, justify: .Center }) { mut v =>
+            let style = v.style(ui.Style { bg: color(if dark { 0x212227u32 } else { WHITE }), radius: 12.0,
+                border: ink(s, OUTLINE), border_w: 1.0, shadow_blur: 60.0, shadow_dy: 15.0, shadow_alpha: if dark { 0.53 } else { 0.2 } })
+            v.scroll("paper", ui.Box { w: fixed(425.0), h: fixed(height), pad: ui.Insets.all(22.0), style }) { mut v =>
+                v.describe_dialog()
+                v.row("title", ui.Box { align: .Center, h: fixed(31.0) }) { mut v =>
+                    label(mut v, s, "Export video", 17.0, 2)
+                    v.rect("gap", ui.Box { w: .Fill })
+                    v.stack("close", ui.Box { w: fixed(31.0), h: fixed(31.0) }) { mut v =>
+                        v.row("face", ui.Box { align: .Center, justify: .Center, h: .Fill }) { mut v =>
+                            label(mut v, s, "×", 19.0, 0, DIM)
+                        }
+                        export_hit(mut v, "Close", .Cancel)
+                    }
+                }
+                export_gap(mut v, "title-gap", 13.0)
+                v.row("video", ui.Box { align: .Center, h: fixed(19.5), gap: 6.5 }) { mut v =>
+                    icon(mut v, s, "Film", 16.0)
+                    label(mut v, s, "MP4 video", 13.0, 1)
+                }
+                export_gap(mut v, "video-gap", 9.75)
+                export_select(mut v, s, draft, .Resolution)
+                export_select(mut v, s, draft, .Fps)
+                if remember {
+                    export_check(mut v, s, "remember", "Make ${resolution(draft.size)} my default for all projects", .Remember, draft.remember, true)
+                }
+                v.row("location", ui.Box { align: .Center, h: fixed(20.8) }) { mut v =>
+                    label(mut v, s, "Additional files use the same name and folder as the video.", 13.0, 0, DIM)
+                }
+                export_gap(mut v, "files-gap", 16.0)
+                v.row("files", ui.Box { h: fixed(if available { 32.0 } else { 19.5 }), align: .Center }) { mut v =>
+                    label(mut v, s, "Captions and transcript", 13.0, 0)
+                    if available {
+                        let all = draft.srt && draft.vtt && draft.txt
+                        v.rect("gap", ui.Box { w: .Fill })
+                        export_control(mut v, s, "all", if all { "Clear all" } else { "Select all" }, .All, if all { 67.0 } else { 72.0 })
+                    }
+                }
+                export_gap(mut v, "all-gap", 6.5)
+                export_check(mut v, s, "srt", "SRT captions (.srt)", .Srt, draft.srt, available)
+                export_check(mut v, s, "vtt", "WebVTT captions (.vtt)", .Vtt, draft.vtt, available)
+                export_check(mut v, s, "txt", "Plain text transcript (.txt)", .Txt, draft.txt, available)
+                if choice { export_select(mut v, s, draft, .Captions) }
+                else { export_gap(mut v, "message-gap", 6.0) }
+                let font = face(13.0, 0)
+                font.line_height = 20.8
+                font.trim_line_height = false
+                v.text_box("message", message, .Fill, fixed(lines), v.style(ui.Style { font, color: ink(s, DIM) }))
+                v.describe_live_polite()
+                export_gap(mut v, "actions-gap", 16.25)
+                v.row("actions", ui.Box { h: fixed(32.0), gap: 6.5, align: .Center }) { mut v =>
+                    v.rect("space", ui.Box { w: .Fill })
+                    export_control(mut v, s, "cancel", "Cancel", .Cancel, 60.0)
+                    export_control(mut v, s, "choose", "Choose location…", .ChooseDestination, 131.5)
+                }
+            }
+        }
+        if draft.menu is .Open { field, index } {
+            let offset = match field { .Resolution => 121.75f32, .Fps => 199.25f32, .Captions => 455.55+extra }
+            export_options_menu(mut v, s, field, index, (v.height()-height)/2.0+offset)
+        }
+    }
+}

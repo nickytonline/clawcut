@@ -1,0 +1,98 @@
+namespace studio
+
+test "clip trim handles follow selection, preview drags, commit once and undo" {
+    let .Some(s) = example() else { assert false; return }
+    let scene = ui.Scene.open<Action>(4096, 1400.0, 900.0)
+    scene.prefer(.Instant)
+    let sh = ui.FakeShell {}
+    let _ = scene.step_with(s, mut sh, ui.OutlineText {}, screen)
+    let block = ui.Id.root().child("workspace").child("editor").child("workspace").child("desk").child("timeline").child("canvas").child("lanes").index(0).index(0).child("clip-0")
+    let .Some(r) = scene.rect_of(block) else { assert false; return }
+    click(mut scene, mut s, r.x + r.w/2.0, r.y + 14.0)
+    let _ = scene.step_with(s, mut sh, ui.OutlineText {}, screen)
+    assert selected_id(s) == .Some("clip")
+    assert scene.rect_of(block.child("handles").child("in")).is_some()
+    assert scene.rect_of(block.child("handles").child("out")).is_some()
+    let .Some(grip) = scene.rect_of(block.child("handles").child("in").child("hit")) else { assert false; return }
+    let x = grip.x + grip.w/2.0
+    let y = grip.y + grip.h/2.0
+    scene.input_with(mut s, .Down { x, y }, screen, handle)
+    assert s.workspace.resize is .Trimming { drag } && drag.edge == .In
+    let _ = scene.step_with(s, mut sh, ui.OutlineText {}, screen)
+    scene.input_with(mut s, .Move { x: x+r.w/4.0, y }, screen, handle)
+    assert s.rev == 1 && s.past.is_empty() && s.project.cut.clips[0].frames == 120
+    let _ = scene.step_with(s, mut sh, ui.OutlineText {}, screen)
+    let .Some(preview) = scene.rect_of(block) else { assert false; return }
+    assert preview.x > r.x && preview.w < r.w
+    scene.input_with(mut s, .Up { x: x+r.w/4.0, y }, screen, handle)
+    assert s.workspace.resize is .Idle && s.rev == 2 && s.past.len() == 1
+    assert s.project.cut.clips[0].frames == 90 && s.project.cut.clips[0].offset == 30
+    act(mut s, .Undo)
+    assert s.project.cut.clips[0].frames == 120 && s.project.cut.clips[0].offset == 0
+    scene.invalidate()
+    let _ = scene.step_with(s, mut sh, ui.OutlineText {}, screen)
+    let .Some(tail) = scene.rect_of(block.child("handles").child("out").child("hit")) else { assert false; return }
+    let end = tail.x+tail.w/2.0
+    scene.input_with(mut s, .Down { x: end, y }, screen, handle)
+    scene.input_with(mut s, .Move { x: end-r.w/4.0, y }, screen, handle)
+    let _ = scene.step_with(s, mut sh, ui.OutlineText {}, screen)
+    scene.input_with(mut s, .Key { key: .Escape }, screen, handle)
+    scene.input_with(mut s, .Up { x: end-r.w/4.0, y }, screen, handle)
+    assert selected_id(s) == .Some("clip") && s.workspace.resize is .Idle && s.past.is_empty()
+    let _ = scene.step_with(s, mut sh, ui.OutlineText {}, screen)
+    scene.input_with(mut s, .Down { x: end, y }, screen, handle)
+    scene.input_with(mut s, .Move { x: end-r.w/4.0, y }, screen, handle)
+    scene.input_with(mut s, .Up { x: end-r.w/4.0, y }, screen, handle)
+    assert s.project.cut.clips[0].frames == 90 && s.project.cut.clips[0].offset == 0
+    assert s.past.len() == 1 && s.workspace.resize is .Idle
+    let _ = scene.step_with(s, mut sh, ui.OutlineText {}, screen)
+    scene.input_with(mut s, .Key { key: .Right }, screen, handle)
+    assert s.project.cut.clips[0].frames == 91
+    seek(mut s, 0)
+    act(mut s, .SetZoom { quarters: 16 })
+    scene.invalidate()
+    let _ = scene.step_with(s, mut sh, ui.OutlineText {}, screen)
+    assert scene.rect_of(block.child("handles").child("in")).is_some()
+    assert scene.rect_of(block.child("handles").child("out")).is_none()
+}
+
+test "clip trim protects source bounds, linked timing, cancellation and stale captures" {
+    let .Some(s) = example() else { assert false; return }
+    s.project.assets.push(clawcut.Source { id: "audio", kind: "audio", audio: true, frames: 120, audioStreams: .None,
+        width: .None, height: .None, name: .Some("Take"), extractedFrom: .Some(clawcut.Origin { asset: "source", stream: 0 }) })
+    s.project.cut.clips[0].muted = true
+    s.project.cut.clips[0].openingHold = .Some(12)
+    s.project.cut.clips.push(clawcut.Clip { id: "linked", asset: .Some("audio"), track: "clipAudio", frames: 120, linkedTo: .Some("clip"), fade: .Bool { value: false } })
+    act(mut s, .Select { index: 1 })
+    trim_clip(mut s, .Step { index: 1, edge: .In, frames: 5 })
+    assert s.project.cut.clips[0].openingHold == .Some(7)
+    assert s.project.cut.clips[1].start == 0 && s.project.cut.clips[0].offset == 5 && s.project.cut.clips[1].offset == 5
+    trim_clip(mut s, .Step { index: 1, edge: .Out, frames: -200 })
+    assert s.project.cut.clips[0].frames == 1 && s.project.cut.clips[1].frames == 1
+    trim_clip(mut s, .Step { index: 1, edge: .Out, frames: 300 })
+    assert s.project.cut.clips[1].frames == 115 && s.project.cut.clips[0].frames == 115
+    let before = s.rev
+    for kind in [ui.DragKind.Start, ui.DragKind.Move, ui.DragKind.Cancel, ui.DragKind.End] {
+        trim_clip(mut s, .Drag { index: 1, edge: .Out, kind, dx: -40.0, width: 480.0 })
+    }
+    assert s.rev == before && s.workspace.resize is .Idle
+    trim_clip(mut s, .Drag { index: 1, edge: .In, kind: .Start, dx: 0.0, width: 480.0 })
+    changed(mut s, s.project.cut.clone(), "New revision")
+    trim_clip(mut s, .Drag { index: 1, edge: .In, kind: .End, dx: 40.0, width: 480.0 })
+    assert s.rev == before+1 && s.project.cut.clips[1].offset == 5
+}
+
+test "clip trim moves independent audio and leaves still offsets at zero" {
+    let .Some(doc) = document(r#"{"version":1,"name":"Demo","assets":[{"id":"photo","kind":"image","name":"Slide","frames":60,"audio":false},{"id":"speech","kind":"audio","name":"Speech","frames":200,"audio":true}],"clips":[{"id":"slide","asset":"photo","frames":60,"fade":false},{"id":"voice","asset":"speech","track":"voice","start":30,"frames":150,"fade":false}],"notes":[],"markers":[],"portrait":false}"#) else { assert false; return }
+    let .Some(p) = project(doc) else { assert false; return }
+    let s = Editor { project: move p }
+    act(mut s, .Select { index: 1 })
+    trim_clip(mut s, .Step { index: 1, edge: .In, frames: 10 })
+    assert s.project.cut.clips[1].offset == 10 && s.project.cut.clips[1].start == 40
+    assert s.project.cut.clips[1].frames == 140
+    act(mut s, .Select { index: 0 })
+    trim_clip(mut s, .Step { index: 0, edge: .In, frames: 10 })
+    assert s.project.cut.clips[0].offset == 0 && s.project.cut.clips[0].frames == 50
+    trim_clip(mut s, .Step { index: 0, edge: .Out, frames: 300 })
+    assert s.project.cut.clips[0].frames == 180
+}

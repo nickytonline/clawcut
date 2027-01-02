@@ -1,0 +1,363 @@
+namespace studio
+
+priv fn credit_project() -> Option<Document> {
+    document(r#"{"name":"Demo","version":1,"assets":[{"id":"source","kind":"video","name":"Sample.mp4","frames":60,"audio":true,"path":"media/source.mp4","width":1280,"height":720,"peaks":[]}],"clips":[{"id":"clip","asset":"source","frames":30,"offset":12,"fade":false},{"id":"title","card":"Demo — Alex Example","frames":30,"fade":false}],"portrait":false,"notes":[],"markers":[]}"#)
+}
+
+test "visual edit requests reach the clip editor instead of read-only discussion" {
+    let .Some(doc) = credit_project() else { assert false; return }
+    for text in ["Remove my name from this clip", "Please erase the lettering on this clip", "Edit: cover the left side with red"] {
+        let .Some(s) = visual_sample(doc) else { assert false; return }
+        s.question.set(text)
+        let .Some(reply) = visual_reply(mut s, doc) else { assert false; return }
+        received(mut s, 1, reply)
+        assert s.work is .Queued { call: Call { name: "propose_clip_edit", .. }, job_turn: .Some(_), .. }
+        assert s.review is .Idle && s.rev == 1
+    }
+}
+
+priv const VISUAL_REPORT: str = r#"{"count":6,"motion":[0,0,0,0,1,12],"ocr":true,"boxes":[{"left":22,"top":4,"right":310,"bottom":60,"request":false,"filename":true}]}"#
+priv const VISUAL_SCRIPT: str = r#"{"script":"def edit(image, i):\n    image.paste((0,0,0),(22,4,310,39))\n    return image"}"#
+priv const VISUAL_RESULT: str = r#"{"files":[{"id":"sample","name":"Clip edit.mp4"}],"preview":"sample"}"#
+
+test "visual edit resolves a whole credit without targeting incidental lettering" {
+    let report = std.json.decode<InspectionReport>(VISUAL_REPORT)?
+    report.boxes.push(TextBox { left: 337, top: 8, right: 600, bottom: 67, request: false, filename: true })
+    report.boxes.push(TextBox { left: 25, top: 490, right: 80, bottom: 510, request: false, filename: true })
+    report.boxes.push(TextBox { left: 700, top: 4, right: 801, bottom: 80, request: false, filename: false })
+    let .Some(regions) = visual_regions("Remove my name from this clip", false, report) else { assert false; return }
+    assert regions.len() == 1 && regions[0].left == 22 && regions[0].right == 600 && regions[0].bottom == 67
+    let .Some(partial) = visual_regions("Remove my name from this clip. Keep my first name.", false, report) else { assert false; return }
+    assert partial.len() == 1 && partial[0].left == 337
+}
+
+priv fn visual_sample(doc: Document) -> Option<Editor> {
+    let p = project(doc) ?? return .None
+    let s = Editor { project: move p, model: "local", panel: .Chat, composer: loaded_skills([]), worker: .Running,
+        version_rev: 1, version: std.Uuid.v7_from(1, 0, 0).text(), access: .Session }
+    act(mut s, .Select { index: 0 })
+    s.question.set("Remove my name from this clip")
+    .Some(move s)
+}
+
+priv fn visual_reply(mut s: Editor, doc: Document) -> Option<str> {
+    ask(mut s)
+    let .Queued { id, revision, .. } = s.chat else { return .None }
+    let requested = queued_question(s, doc) ?? return .None
+    let frozen = std.json.encode(requested)
+    s.chat = .Inspecting { id, revision, since: 0, request: frozen.clone() }
+    let raw = inspected_question(s, id, frozen, VISUAL_REPORT) ?? return .None
+    let .Some(.Plan { p, ctx, .. }) = resolve_request(raw, .Some(test_catalog([]))) else { return .None }
+    let .Some(Decision { step: .Finish { reply }, .. }) = planner_decision(ctx, p, VISUAL_SCRIPT) else { return .None }
+    s.chat = .Waiting { id, revision, since: 1 }
+    .Some(reply.clone())
+}
+
+test "visual edit requires a checked report and one authenticated call, never a model-selected target" {
+    let .Some(doc) = credit_project() else { assert false; return }
+    let .Some(s) = visual_sample(doc) else { assert false; return }
+    for question in ["Do not remove my name", "What if I blur my face?", "Remove this clip", "Move the clip to the start",
+        "Remove the first three seconds", "Inspect this clip", "Use the notes to blur text", "Edit:  "] {
+        assert !visual_intent(question)
+    }
+    ask(mut s)
+    let .Some(q) = queued_question(s, doc) else { assert false; return }
+    let frozen = std.json.encode(q)
+    assert resolve_request(frozen, .Some(test_catalog([]))) is .Some(.Reply { .. })
+    let id = s.dialogue.turns[0].id
+    for bad in [VISUAL_REPORT.replace("310", "1400"), VISUAL_REPORT.replace("true", "false"),
+        VISUAL_REPORT.replace("\"count\"", "\"words\":\"private\",\"count\""), VISUAL_REPORT.replace("12]", "256]")] {
+        assert inspected_question(s, id, frozen, bad).is_none()
+    }
+    let .Some(input) = inspected_question(s, id, frozen, VISUAL_REPORT) else { assert false; return }
+    let .Some(.Plan { p, ctx, .. }) = resolve_request(input, .Some(test_catalog([])), .Remote) else { assert false; return }
+    let body = model_body(ctx, "local")
+    assert planner_system(ctx).contains("def edit")
+    assert !body.contains("Alex Example") && !body.contains("Sample.mp4") && !body.contains("media/") && body.contains("310")
+    for bad in [r#"{"script":"a","clipId":"title"}"#, r#"{"script":"a","script":"b"}"#, r#"{"script":" "}"#,
+        r#"{"answer":"go","edits":[{"op":"remove","id":"clip"}]}"#, ASSEMBLY] {
+        assert planner_decision(ctx, p, bad).is_none()
+    }
+    let .Some(d) = planner_decision(ctx, p, VISUAL_SCRIPT) else { assert false; return }
+    let phase = Relay.Discover
+    let tools = gateway_rpc(mut phase, "1", json(r#"{"jsonrpc":"2.0","id":1,"method":"tools/list"}"#)) ?? ""
+    assert tools.contains("propose_clip_edit") && AGENT_TOOLS.contains(d.name)
+    provide { std.sys.Random.Fixed, std.sys.Clock.Fixed } {
+        assert relay_decision(mut phase, "2", .Some(move d)).contains("media__propose_clip_edit")
+    }
+    let packet = "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/call\",\"params\":{\"name\":\"propose_clip_edit\",\"arguments\":$VISUAL_SCRIPT}}"
+    assert gateway_rpc(mut phase, "3", json(packet.replace("310","312"))).is_none()
+    assert gateway_rpc(mut phase, "4", json(packet)).is_some()
+    assert gateway_rpc(mut phase, "5", json(packet)).is_none()
+    ctx.question = "What does this clip show?"
+    assert planner_decision(ctx, p, VISUAL_SCRIPT).is_none()
+}
+
+test "visual edit uses the frozen clip, shares MCP render checks and preserves sound and history" {
+    let .Some(doc) = credit_project() else { assert false; return }
+    let .Some(s) = visual_sample(doc) else { assert false; return }
+    let .Some(client) = visual_sample(doc) else { assert false; return }
+    let .Some(reply) = visual_reply(mut s, doc) else { assert false; return }
+    act(mut s, .Select { index: 1 })
+    received(mut s, 1, reply)
+    let .Queued { call, job_turn: .Some(turn) } = s.work else { assert false; return }
+    assert turn.id == 1 && turn.revision == 1 && s.review is .Idle
+    let args = call.arguments.clone() ?? .Null
+    assert value(args, "clipId") == "clip"
+    put(mut args, "revision", json("1"))
+    assert submit_tool(mut client, "propose_clip_edit", args.encode()).text.contains("pending_review")
+    assert client.work is .Idle
+    decide(mut client, true)
+    let .Queued { call: external, job_turn: .None } = client.work else { assert false; return }
+    assert service_job(s, doc, call) == service_job(client, doc, external)
+    provide { std.sys.MemFs, std.sys.Random.Fixed, std.sys.Clock.Fixed } {
+        work_io(mut s, mut doc, ".", "")
+        let .Waiting { id, .. } = s.work else { assert false; return }
+        assert write("./done-$id", VISUAL_RESULT)
+        work_io(mut s, mut doc, ".", "")
+        assert visual_review(s) && s.past.is_empty() && doc.assets.len() == 1 && s.project.cut.clips[0].offset == 12
+        let scene = ui.Scene.open<Action>(4096, 1120.0, 720.0)
+        scene.prefer(.Instant)
+        setup_click(mut scene, mut s, review_control(.Rendered))
+        assert s.watch == "sample" && s.rev == 1
+        setup_click(mut scene, mut s, review_control(.Apply))
+        assert s.watch == "stop" && s.past.is_empty() && s.review is .Idle
+        work_io(mut s, mut doc, ".", "")
+        let .Waiting { id: save, job_turn: .Some(origin), .. } = s.work else { assert false; return }
+        assert origin.id == 1
+        assert write("./done-$save", r#"{"assets":[{"id":"edited","kind":"video","name":"Clip edit.mp4","frames":30,"audio":true,"path":"media/edited.mp4","width":1280,"height":720,"peaks":[]}]}"#)
+        work_io(mut s, mut doc, ".", "")
+    }
+    assert s.past.len() == 1 && s.rev == 2 && duration(s) == 60 && visible_assets(s).len() == 2
+    assert s.project.cut.clips[0].asset == .Some("edited") && s.project.cut.clips[0].offset == 0
+    assert s.project.cut.clips[1].card == .Some("Demo — Alex Example")
+    assert s.dialogue.turns[0].record is .Some(EditRecord { outcome: .Applied, .. })
+    act(mut s, .Undo)
+    assert s.dialogue.turns[0].record is .Some(EditRecord { outcome: .Undone, .. })
+    assert visible_assets(s).len() == 1 && s.project.cut.clips[0].offset == 12 && s.project.cut.clips[0].asset == .Some("source")
+    assert snapshot_document(s, doc).assets.len() == 1
+    act(mut s, .Redo)
+    let .Some(reopened) = project(snapshot_document(s, doc)) else { assert false; return }
+    assert reopened.assets.len() == 2 && reopened.cut.clips[0].asset == .Some("edited")
+    assert s.dialogue.turns[0].record is .Some(EditRecord { outcome: .Applied, .. })
+}
+
+test "visual edit comparison supports keyboard refinement, retry, decline and cancellation" {
+    let .Some(doc) = credit_project() else { assert false; return }
+    for action in ["refine", "cancel", "decline", "failed", "stale", "late", "limit", "clarify"] {
+        let .Some(s) = visual_sample(doc) else { assert false; return }
+        let .Some(reply) = visual_reply(mut s, doc) else { assert false; return }
+        if action == "late" { cancel(mut s) }
+        if action == "clarify" { received(mut s, 1, r#"{"answer":"Where is the credit?","edits":[]}"#) }
+        received(mut s, 1, reply)
+        if action == "late" || action == "clarify" {
+            assert s.work is .Idle && s.review is .Idle && !s.question.value.is_empty()
+            continue
+        }
+        if action == "cancel" {
+            act(mut s, .CancelRender)
+            assert s.work is .Idle && s.dialogue.turns[0].record is .Some(EditRecord { outcome: .Dismissed, .. })
+            continue
+        }
+        let .Queued { call, job_turn } = s.work else { assert false; return }
+        let original = call.clone()
+        let source = job_turn
+        s.work = .Idle
+        if action == "stale" { s.rev += 1 }
+        let data = if action == "failed" { json(r#"{"error":"failed"}"#) }
+            else if action == "limit" { json(limit_reply("Limit", "memory", 2048)) } else { json(VISUAL_RESULT) }
+        let result = render_ready(mut s, original, data, "test", source)
+        if action == "stale" { assert result.error && s.review is .Idle; continue }
+        assert !result.error
+        if action == "failed" || action == "limit" {
+            assert failure_info(s).is_some()
+            if action == "failed" {
+                let before = s.memory_mib
+                act(mut s, .Limit { file: false })
+                assert s.memory_mib == before
+            }
+            let scene = ui.Scene.open<Action>(4096, 1000.0, 650.0)
+            scene.prefer(.Instant)
+            let sh = ui.FakeShell {}
+            let _ = scene.step_with(s, mut sh, ui.OutlineText {}, screen)
+            let controls: Vec<ReviewControl> = if action == "limit" { [.Memory, .File, .Refine, .Decline, .Apply] }
+                else { [.Refine, .Decline, .Apply] }
+            for control in controls {
+                scene.input_with(mut s, .Key { key: .Tab }, screen, handle)
+                let _ = scene.step_with(s, mut sh, ui.OutlineText {}, screen)
+                assert scene.focused() == review_control(control)
+            }
+            scene.input_with(mut s, .Key { key: .Space }, screen, handle)
+            assert s.work is .Queued { job_turn: .Some(JobTurn { id: 1, .. }), .. }
+            continue
+        }
+        let scene = ui.Scene.open<Action>(4096, 1000.0, 650.0)
+        scene.prefer(.Instant)
+        let sh = ui.FakeShell {}
+        let _ = scene.step_with(s, mut sh, ui.OutlineText {}, screen)
+        if action == "refine" {
+            for control in [ReviewControl.Rendered, ReviewControl.Refine] {
+                scene.input_with(mut s, .Key { key: .Tab }, screen, handle)
+                let _ = scene.step_with(s, mut sh, ui.OutlineText {}, screen)
+                assert scene.focused() == review_control(control)
+            }
+            scene.input_with(mut s, .Key { key: .Enter }, screen, handle)
+            let _ = scene.step_with(s, mut sh, ui.OutlineText {}, screen)
+            assert scene.focused() == question_id() && s.question.value == "Remove my name from this clip"
+            assert selected_id(s) == .Some("clip")
+        } else { scene.input_with(mut s, .Key { key: .Escape }, screen, handle) }
+        assert s.review is .Idle && s.watch == "discard" && s.rev == 1 && s.past.is_empty() && visible_assets(s).len() == 1
+    }
+}
+
+test "visual edit inspects locally first and refuses linked audio, stale work and oversized clips" {
+    let .Some(doc) = credit_project() else { assert false; return }
+    let .Some(s) = visual_sample(doc) else { assert false; return }
+    ask(mut s)
+    assert visual_problem(s).is_empty()
+    s.project.cut.clips[0].frames = 300
+    assert visual_problem(s).is_empty()
+    s.project.cut.clips[0].frames = 301
+    assert visual_problem(s).contains("300")
+    s.project.cut.clips[0].frames = 30
+    s.project.cut.clips[1].linkedTo = .Some("clip")
+    assert visual_problem(s).contains("Unlink")
+    s.project.cut.clips[1].linkedTo = .None
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, std.sys.SystemEnv, std.sys.SystemProcess } {
+        let rt = Runtime { executable: "", base: ".", home: ".", session: "." }
+        let host = agent_tick(mut s, rt, ".", doc, .Unavailable, 1)
+        assert s.chat is .Inspecting { id: 1, .. } && take("./inspection") == .Some("1")
+        assert regular("./inspect-1") && !regular("./agent/ask")
+        act(mut s, .CancelQuestion)
+        assert write("./reply-1", VISUAL_REPORT)
+        let host = agent_tick(mut s, rt, ".", doc, move host, 2)
+        assert s.chat is .Idle && s.dialogue.turns.is_empty() && !regular("./inspect-1") && !regular("./reply-1")
+        match move host {
+            .Unavailable => {},
+            .Disabled => { assert false },
+            .Running { child, .. } => { child.abort(); assert false },
+        }
+    }
+}
+
+test "visual edit keeps a selected title editable without inspecting or sharing the byline" {
+    let .Some(doc) = credit_project() else { assert false; return }
+    let .Some(s) = visual_sample(doc) else { assert false; return }
+    act(mut s, .Select { index: 1 })
+    s.model = ""
+    assert draft_route(s) is .Credit { index: 1 }
+    ask(mut s)
+    assert s.chat is .Idle && s.work is .Idle && s.review is .Pending { turn: .Some(1), .. }
+    let scene = ui.Scene.open<Action>(4096, 1000.0, 650.0)
+    scene.prefer(.Instant)
+    let sh = ui.FakeShell {}
+    let _ = scene.step_with(s, mut sh, ui.OutlineText {}, screen)
+    scene.input_with(mut s, .Key { key: .Tab, mods: ui.Mods { shift: true } }, screen, handle)
+    let _ = scene.step_with(s, mut sh, ui.OutlineText {}, screen)
+    assert scene.focused() == review_control(.Apply)
+    scene.input_with(mut s, .Key { key: .Enter }, screen, handle)
+    assert s.project.cut.clips[1].card == .Some("Demo") && visible_assets(s).len() == 1
+    act(mut s, .Undo)
+    assert s.project.cut.clips[1].card == .Some("Demo — Alex Example")
+    assert !std.json.encode(chat_context(s, .Plain)).contains("Demo")
+    s.project.cut.clips[1].card = .Some("Demo")
+    s.question.set("Please erase my name from this title")
+    ask(mut s)
+    assert s.review is .Idle && s.chat is .Idle && s.work is .Idle
+}
+
+test "visual edit asks for one target or a location before a program can run" {
+    let .Some(doc) = credit_project() else { assert false; return }
+    let .Some(s) = visual_sample(doc) else { assert false; return }
+    let p = s.project
+    assert visual_index(p, "Remove my name from this clip", .None, [], 0, .None).is_none()
+    assert visual_index(p, "Blur this clip", .Some("clip"), ["clip","title"], 0, .None).is_none()
+    assert visual_index(p, "Blur this clip", .Some("title"), ["title"], 0, .None).is_none()
+    assert visual_index(p, "Edit: mask the corner at the playhead", .Some("title"), ["title"], 4, .None) == .Some(0)
+    assert visual_index(p, "Edit: mask the corner", .Some("title"), ["title"], 4, .Some("source")) == .Some(0)
+    ask(mut s)
+    let .Some(q) = queued_question(s, doc) else { assert false; return }
+    let no_match = r#"{"count":6,"motion":[0,0,0,0,0,0],"ocr":false,"boxes":[]}"#
+    let .Some(input) = inspected_question(s, 1, std.json.encode(q), no_match) else { assert false; return }
+    let .Some(.Reply { raw }) = resolve_request(input, .Some(test_catalog([]))) else { assert false; return }
+    s.chat = .Waiting { id: 1, revision: 1, since: 10 }
+    received(mut s, 1, raw)
+    assert raw.contains("Where") && s.work is .Idle && s.review is .Idle && !s.question.value.is_empty()
+}
+
+test "visual edit does not mask a word the person wants to keep when the credit is ambiguous" {
+    let .Some(doc) = credit_project() else { assert false; return }
+    let report = std.json.decode<InspectionReport>(VISUAL_REPORT)?
+    for prompt in ["Remove my name from this clip. Keep my first name.", "Remove my name from this clip"] {
+        let .Some(s) = visual_sample(doc) else { assert false; return }
+        s.question.set(prompt)
+        ask(mut s)
+        let .Some(q) = queued_question(s, doc) else { assert false; return }
+        let .Some(input) = inspected_question(s, 1, std.json.encode(q), std.json.encode(report)) else { assert false; return }
+        let .Some(.Reply { raw }) = resolve_request(input, .Some(test_catalog([]))) else { assert false; return }
+        assert raw.contains("Where") && !raw.contains("script")
+        report.boxes.push(TextBox { left: 24, top: 325, right: 310, bottom: 400, request: false, filename: true })
+    }
+}
+
+test "visual edit discloses local inspection before a remote send and rechecks selection" {
+    let .Some(s) = sharing_example() else { assert false; return }
+    act(mut s, .Select { index: 0 })
+    s.question.set("Remove my name from this clip")
+    act(mut s, .Ask)
+    assert s.disclosure is .Confirming { .. } && s.chat is .Idle
+    let scene = ui.Scene.open<Action>(4096, 1120.0, 720.0)
+    scene.prefer(.Instant)
+    let sh = ui.FakeShell {}
+    let _ = scene.step_with(s, mut sh, ui.OutlineText {}, screen)
+    assert scene.rect_of(composer_id(.Right).child("inspection")).is_some()
+    s.selection.clear()
+    act(mut s, .Sharing { event: .Send })
+    assert s.chat is .Idle && s.dialogue.turns.is_empty()
+    act(mut s, .Sharing { event: .Cancel })
+    assert s.question.value == "Remove my name from this clip"
+}
+
+test "visual edit ignores cancelled work across a project switch and rejects mismatched media" {
+    let .Some(doc) = credit_project() else { assert false; return }
+    let .Some(s) = visual_sample(doc) else { assert false; return }
+    let .Some(reply) = visual_reply(mut s, doc) else { assert false; return }
+    act(mut s, .Leave { target: .Open })
+    assert s.storage == .Idle
+    received(mut s, 1, reply)
+    provide { std.sys.MemFs, std.sys.Random.Fixed, std.sys.Clock.Fixed } {
+        work_io(mut s, mut doc, ".", "")
+        let .Waiting { id, call, job_turn, .. } = s.work else { assert false; return }
+        let job = id.clone()
+        let original = call.clone()
+        let source = job_turn
+        act(mut s, .CancelRender)
+        assert s.work is .CancellingRender { .. }
+        assert write("./done-$job", VISUAL_RESULT)
+        work_io(mut s, mut doc, ".", "")
+        assert s.work is .Idle && s.review is .Idle && s.watch == "discard"
+        assert render_ready(mut s, original, json(VISUAL_RESULT), job, source).error
+        act(mut s, .Leave { target: .Open })
+        assert s.storage is .ChoosingFolder { .. }
+        let .Some(other) = visual_sample(doc) else { assert false; return }
+        other.version = std.Uuid.v7_from(2, 0, 0).text()
+        assert render_ready(mut other, original, json(VISUAL_RESULT), job, source).error
+        assert other.past.is_empty() && other.review is .Idle
+    }
+    let .Some(next) = visual_sample(doc) else { assert false; return }
+    let .Some(input) = visual_reply(mut next, doc) else { assert false; return }
+    received(mut next, 1, input)
+    let .Queued { call, job_turn } = next.work else { assert false; return }
+    let request = call.clone()
+    let source = job_turn
+    next.work = .Idle
+    assert !render_ready(mut next, request, json(VISUAL_RESULT), "job", source).error
+    act(mut next, .Decide { approve: true })
+    let .Queued { call: install, .. } = next.work else { assert false; return }
+    let accepted = install.clone()
+    let bad = r#"{"assets":[{"id":"edited","kind":"video","frames":30,"audio":false}]}"#
+    for data in [bad.clone(), bad.replace("false","true").replace("30","29")] {
+        assert finish_job(mut next, mut doc, accepted, json(data), source).error
+        assert doc.assets.len() == 1 && next.past.is_empty() && next.project.assets.len() == 1
+    }
+}

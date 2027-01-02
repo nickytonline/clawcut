@@ -1,0 +1,619 @@
+namespace studio
+
+// Play starts or resumes the current example. Pause holds the exact frame.
+// A natural end holds the last frame until Play restarts that comparison.
+// Go, Jump, Next and MarkNext start a timeline example. Selecting a mode
+// restarts it. Stop, Order, an edit or closing discards the temporary cut.
+@derive(Copy, Eq)
+pub enum JoinOrder { Timeline, Longest }
+
+pub struct JoinReview {
+    current: Option<str> = .None
+    progress: CutProgress = CutProgress {}
+    order: JoinOrder = .Timeline
+    sequence: JoinSequence = .Manual
+    restoration: CutRestoration = .Reviewing
+    number: str = ""
+    jump: JumpFeedback = .Editing
+    skip: JoinSkip = .Hidden
+    draft: Option<clawcut.Cut> = .None
+    reveal: Option<str> = .None
+    image: ui.ImageId = ui.ImageId.none()
+    image_key: str = ""
+}
+
+@derive(Copy)
+pub enum JoinAction {
+    Go { index: u64 }
+    Jump
+    AdjustNumber { up: bool }
+    Timeline
+    Order
+    PlayAll
+    Auto
+    Play
+    Pause { serial: u64 }
+    Across
+    Preview
+    Removed
+    Stop
+    Mark
+    MarkNext
+    Next
+    Restore
+}
+
+priv struct Boundary {
+    position: u64
+    key: str
+    at: i64
+    label: str
+    index: u64
+    skipped: i64
+    head: bool
+    blocked: bool
+    picture_end: i64
+    timeline_end: i64
+    timeline_frame: i64
+    reviewed: bool
+}
+
+// Identify each pair of source edges independently of its timeline position.
+priv fn join_edge(c: clawcut.Clip, end: bool) -> str {
+    let at = if end { c.offset+c.frames } else { c.offset }
+    let edge: Vec<str> = [c.id.clone(), c.asset.clone() ?? "", "$at"]
+    std.json.encode(edge)
+}
+
+priv struct CutEdge { left: u64, right: u64, start: i64, tail: i64 }
+
+priv fn picture_track(s: Editor) -> Vec<u64> {
+    let clips = s.project.cut.clips
+    let picture = Vec.new<u64>()
+    for i in 0..clips.len() { if clips[i].track == "video" { picture.push(i) } }
+    move picture
+}
+
+// The toolbar needs only the count. Do the more expensive overlap and
+// restoration checks only when building the actual review list.
+priv fn cut_edges(s: Editor, picture: Vec<u64>) -> Vec<CutEdge> {
+    let clips = s.project.cut.clips
+    let sources = clawcut.source_index(s.project.assets)
+    let out = Vec.new<CutEdge>()
+    for i in 0..(picture.len()+1) {
+        let left = if i > 0 { picture[i-1] } else { clips.len() }
+        let right = picture.get(i) ?? clips.len()
+        let tail = 0i64
+        let start = 0i64
+        if left < clips.len() {
+            let c = clips[left]
+            if sources.lookup(c.asset ?? "") is .Some(a) {
+                if s.project.assets[a].kind == "video" { tail = s.project.assets[a].frames-c.offset-c.frames }
+            }
+        }
+        if right < clips.len() {
+            let c = clips[right]
+            if sources.lookup(c.asset ?? "") is .Some(a) {
+                if s.project.assets[a].kind == "video" { start = c.offset }
+            }
+        }
+        if start > 0 || tail > 0 { out.push(CutEdge { left, right, start, tail }) }
+    }
+    move out
+}
+
+priv fn boundaries(s: Editor) -> Vec<Boundary> {
+    let picture = picture_track(s)
+    if picture.is_empty() { return [] }
+    let clips = s.project.cut.clips
+    let plan = clawcut.plan(clips, s.project.assets)
+    let final_index = picture[picture.len()-1]
+    let picture_end = plan.starts[final_index]+clips[final_index].frames
+    let out = Vec.new<Boundary>()
+    let marks = Set.new<str>()
+    for key in s.joins.progress.recent { marks.insert(key.clone()) }
+    for edge in cut_edges(s, picture) {
+        let CutEdge { left, right, start, tail } = edge
+        let last = right == clips.len()
+        let same = !last && left < clips.len() && (clips[left].asset ?? "") == (clips[right].asset ?? "")
+        let head = !same && start > 0
+        let index = if head { right } else { left }
+        let c = clips[index]
+        let from = if head { 0i64 } else { c.offset+c.frames }
+        let skipped = 0i64
+        let label = "Join"
+        if same {
+            let gap = clips[right].offset-from
+            if gap == 0 { label = "Split" }
+            if gap > 0 { label = "Source gap"; skipped = gap }
+        } else if start > 0 && tail == 0 {
+            label = "Trimmed start"
+            skipped = start
+        } else if tail > 0 && start == 0 {
+            label = "Trimmed end"
+            skipped = tail
+        }
+        // A move or insert can look just like a trim. Reject even partial
+        // reuse anywhere on the picture track, including non-adjacent clips.
+        if skipped > 0 {
+            for j in picture {
+                let other = clips[j]
+                if other.offset < from+skipped && other.offset+other.frames > from && (other.asset ?? "") == (c.asset ?? "") {
+                    skipped = 0
+                    if !last && left < clips.len() { label = "Join" }
+                    break
+                }
+            }
+        }
+        let before = if left < clips.len() { join_edge(clips[left], true) } else { "" }
+        let after = if !last { join_edge(clips[right], false) } else { "" }
+        let at = if last { picture_end } else { plan.starts[right] }
+        let blocked = head && (c.openingHold ?? 0) > 0
+        let timeline_frame = std.num.min(at, plan.starts[index]+c.frames-1)
+        let key = std.enc.hex_32(std.crypto.sha256("$before/$after"))
+        let reviewed = marks.contains(key)
+        let position = out.len()
+        out.push(Boundary { position, key: move key, at, label: move label, index, skipped, head, blocked,
+            picture_end, timeline_end: plan.duration, timeline_frame, reviewed })
+    }
+    if s.joins.order == .Longest { out.sort_by_key { b => 0-b.skipped } }
+    move out
+}
+
+priv fn stop_join(mut s: Editor) {
+    s.audition = .Idle
+    s.playback = .Paused
+    s.joins.draft = .None
+}
+
+priv fn refresh_joins(mut s: Editor) {
+    if s.popup is .Tool { tool: .Cuts } && s.review is .Idle {
+        stop_join(mut s)
+        s.joins.reveal = .None
+        s.joins.restoration = .Reviewing
+        s.joins.sequence = .Manual
+        s.joins.number = ""
+        s.joins.jump = .Editing
+        s.review_captions = false
+    }
+}
+
+priv fn current_join(s: Editor, joins: Vec<Boundary>) -> u64 {
+    let pending = joins.len()
+    for i in 0..joins.len() {
+        if (s.joins.current ?? "") == joins[i].key { return i }
+        if pending == joins.len() && !joins[i].reviewed { pending = i }
+    }
+    if pending < joins.len() { pending } else { 0 }
+}
+
+priv fn select_join(mut s: Editor, b: Boundary) {
+    stop_join(mut s)
+    s.joins.current = .Some(b.key.clone())
+    s.joins.reveal = .Some(b.key.clone())
+}
+
+// Keep the playhead, selection and timeline pan independent of audition.
+// Only Go to timeline and edits should move the underlying editor.
+priv fn go_join(mut s: Editor, b: Boundary) {
+    select_join(mut s, b)
+    s.sequence += 1
+    let span = cut_window(b, .Original)
+    s.audition = .PausedCut { mode: .Original, serial: s.sequence, frame: span.first, stop: span.stop }
+}
+
+// Use the same bounded clock, audio cues and frame cache as pause review.
+priv fn play_join(mut s: Editor, b: Boundary, mode: Comparison, move draft: Option<clawcut.Cut>) {
+    select_join(mut s, b)
+    let span = cut_window(b, mode)
+    s.joins.draft = move draft
+    s.sequence += 1
+    s.audition = .Playing { mode, serial: s.sequence, frame: span.first, stop: span.stop }
+    s.playback = .Playing
+}
+
+// Source time starts at zero in the temporary cut. Include only the
+// recording and its linked sound; voice and music belong to the timeline.
+priv fn skipped_footage(s: Editor, b: Boundary) -> clawcut.Cut {
+    let source = s.project.cut.clips[b.index]
+    let offset = if b.head { 0i64 } else { source.offset+source.frames }
+    let clips = Vec.new<clawcut.Clip>()
+    for c in s.project.cut.clips {
+        if c.id != source.id && (c.linkedTo ?? "") != source.id { continue }
+        let part = c.clone()
+        part.start = 0
+        part.offset = offset
+        part.frames = b.skipped
+        part.openingHold = .None
+        part.fade = .Bool { value: false }
+        clips.push(move part)
+    }
+    clawcut.Cut { portrait: s.project.cut.portrait, clips: move clips, notes: [], markers: [], cards: .None }
+}
+
+// Here Original is the existing timeline; Proposed is the restored cut.
+priv fn join_mode(s: Editor) -> Comparison {
+    match s.audition {
+        .Playing { mode, .. } | .PausedCut { mode, .. } | .FinishedCut { mode, .. } | .Between { mode, .. } => mode,
+        _ => .Original,
+    }
+}
+
+priv fn source_audition(s: Editor) -> bool {
+    s.popup is .Tool { tool: .Cuts } && join_mode(s) == .Removed
+}
+
+priv fn pause_join(mut s: Editor, serial: u64) {
+    if s.audition is .Between { serial: current, .. } && serial == current { cancel_advance(mut s); return }
+    let .Playing { mode, serial: current, frame, stop } = s.audition else { return }
+    if serial != current { return }
+    s.sequence += 1
+    s.audition = .PausedCut { mode, serial: s.sequence, frame, stop }
+    s.playback = .Paused
+}
+
+priv fn resume_join(mut s: Editor, b: Boundary) {
+    match s.audition {
+        .PausedCut { mode, frame, stop, .. } => {
+            s.sequence += 1
+            s.audition = .Playing { mode, serial: s.sequence, frame, stop }
+            s.playback = .Playing
+        }
+        .FinishedCut { mode, .. } => {
+            let draft = s.joins.draft.take()
+            play_join(mut s, b, mode, move draft)
+        }
+        .Idle | .Failed { .. } => play_join(mut s, b, .Original, .None),
+        _ => {},
+    }
+}
+
+priv fn join_action(mut s: Editor, revision: i64, key: str, event: JoinAction) {
+    if !(s.popup is .Tool { tool: .Cuts }) || revision != s.rev { return }
+    let joins = boundaries(s)
+    if joins.is_empty() { return }
+    let i = current_join(s, joins)
+    let b = joins[i]
+    if b.key != key { return }
+    if event is .Mark | .MarkNext | .Restore && !stable_join(s) { return }
+    match event {
+        .PlayAll => {
+            s.joins.sequence = .Automatic
+            play_join(mut s, joins[0], .Original, .None)
+        }
+        .Auto => {
+            cancel_advance(mut s)
+            s.joins.sequence = if s.joins.sequence == .Automatic { .Manual } else { .Automatic }
+        }
+        .Go { index } => { if index < joins.len() { play_join(mut s, joins[index], .Original, .None) } }
+        .Jump => {
+            if joins.len() <= 10 { return }
+            let n = std.num.parse_u64(s.joins.number) ?? 0
+            if n == 0 || n > joins.len() { s.joins.jump = .Invalid; return }
+            s.joins.number = ""
+            s.joins.jump = .Editing
+            play_join(mut s, joins[n-1], .Original, .None)
+        }
+        .AdjustNumber { up } => {
+            if joins.len() <= 10 { return }
+            let n = if s.joins.number.is_empty() { 0u64 } else { std.num.parse_u64(s.joins.number) ?? return }
+            if up && n < joins.len() { s.joins.number = "${n+1}"; s.joins.jump = .Editing }
+            if !up && n > 1 && n <= joins.len() { s.joins.number = "${n-1}"; s.joins.jump = .Editing }
+        }
+        .Timeline => {
+            stop_join(mut s)
+            s.joins.restoration = .Reviewing
+            s.popup = .Closed
+            s.joins.number = ""
+            s.selection = [s.project.cut.clips[b.index].id.clone()]
+            seek(mut s, b.timeline_frame)
+        }
+        .Order => {
+            s.joins.sequence = .Manual
+            s.joins.order = if s.joins.order == .Timeline { .Longest } else { .Timeline }
+            let ordered = boundaries(s)
+            if s.joins.order == .Longest { s.joins.current = .None }
+            let index = current_join(s, ordered)
+            go_join(mut s, ordered[index])
+        }
+        .Stop => stop_join(mut s)
+        .Mark | .MarkNext | .Next => {
+            if event is .Mark {
+                remember_mark(mut s.joins.progress, joins, key, !b.reviewed)
+                return
+            }
+            for n in 1..joins.len() {
+                let next = joins[(i+n)%joins.len()]
+                if !next.reviewed {
+                    if event is .MarkNext {
+                        remember_mark(mut s.joins.progress, joins, key, true)
+                        s.joins.sequence = .Manual
+                    }
+                    play_join(mut s, next, .Original, .None)
+                    return
+                }
+            }
+        }
+        .Play => resume_join(mut s, b)
+        .Pause { serial } => pause_join(mut s, serial)
+        .Across => play_join(mut s, b, .Original, .None)
+        .Removed => {
+            if b.skipped <= 0 || s.storage != .Idle { return }
+            let draft = skipped_footage(s, b)
+            play_join(mut s, b, .Removed, .Some(move draft))
+        }
+        .Preview | .Restore => {
+            if b.skipped <= 0 || b.blocked || s.storage != .Idle { return }
+            // The stored clip has sequential timing. The engine updates its
+            // linked recording and validates both ranges before committing.
+            let clip = s.project.cut.clips[b.index].clone()
+            if b.head { clip.offset = 0 }
+            clip.frames += b.skipped
+            let .Some(edit) = operation("update") else { return }
+            edit.next = .Some(move clip)
+            if event is .Restore {
+                let error = apply(mut s, move edit)
+                if !error.is_empty() { s.status = move error; return }
+                restored_join(mut s, b)
+                return
+            }
+            let draft = s.project.cut.clone()
+            let error = clawcut.edit(mut draft, s.project.assets, edit, s.project.defaults, .None)
+            if !error.is_empty() { s.status = move error; return }
+            let errors = clawcut.validate(draft, s.project.assets)
+            if !errors.is_empty() { s.status = errors[0].clone(); return }
+            play_join(mut s, b, .Proposed, .Some(move draft))
+        }
+    }
+}
+
+priv fn join_event(s: Editor, event: JoinAction) -> Action {
+    let joins = boundaries(s)
+    let i = current_join(s, joins)
+    .JoinReview { revision: s.rev, key: joins[i].key.clone(), event }
+}
+
+priv fn cuts_screen(s: Editor, mut v: ui.View<Action>) {
+    popup(s, mut v)
+}
+
+test "timeline join play button auditions both sides of a split" {
+    let .Some(s) = example() else { assert false; return }
+    act(mut s, .Select { index: 0 })
+    act(mut s, .Seek { frame: 80 })
+    act(mut s, .Edit { op: "split" })
+    act(mut s, .Seek { frame: 0 })
+    act(mut s, .Tool { tool: .Cuts })
+    let scene = ui.Scene.open<Action>(2048, 1400.0, 900.0)
+    scene.prefer(.Instant)
+    let sh = ui.FakeShell {}
+    let _ = scene.step_with(s, mut sh, ui.OutlineText {}, cuts_screen)
+    let row = ui.Id.root().child("tool").child("paper").child("body").child("example").child("controls").child("listen")
+    let .Some(play) = scene.rect_of(row.child("Play across").child("hit")) else { assert false; return }
+    scene.input_with(mut s, .Down { x: play.x+5.0, y: play.y+5.0 }, cuts_screen, handle)
+    scene.input_with(mut s, .Up { x: play.x+5.0, y: play.y+5.0 }, cuts_screen, handle)
+    assert s.frame == 0 && boundaries(s)[0].at == 80
+    assert s.playback == .Playing && preview_frame(s) == 20
+    assert audio_cues(s)[0].frames == 60 && audio_cues(s)[1].offset == 80
+    act(mut s, join_event(s, .Mark))
+    assert s.joins.progress.recent.len() == 1 && s.playback == .Playing
+    act(mut s, .Toggle)
+    assert s.playback == .Paused && s.audition is .Idle
+    act(mut s, join_event(s, .Restore))
+    assert s.rev == 2 && s.past.len() == 1 && s.selection.contains("clip")
+}
+
+test "timeline join marks, jumps and ordering stay local and stale restores fail" {
+    let .Some(s) = example() else { assert false; return }
+    s.project.cut.clips[0].offset = 10
+    s.project.cut.clips[0].frames = 80
+    act(mut s, .Tool { tool: .Cuts })
+    let head = join_event(s, .Restore)
+    act(mut s, join_event(s, .MarkNext))
+    assert s.frame == 0 && current_join(s, boundaries(s)) == 1 && s.joins.progress.recent.len() == 1
+    act(mut s, head.clone())
+    act(mut s, join_event(s, .Order))
+    let ordered = boundaries(s)
+    assert ordered[0].skipped == 30 && ordered[1].reviewed
+    act(mut s, join_event(s, .Go { index: 1 }))
+    assert s.frame == 0 && s.rev == 1 && s.past.is_empty()
+    act(mut s, join_event(s, .Next))
+    assert s.frame == 0 && current_join(s, boundaries(s)) == 0 && s.playback == .Playing
+    act(mut s, join_event(s, .Stop))
+    act(mut s, join_event(s, .Restore))
+    assert s.rev == 2 && duration(s) == 110 && boundaries(s)[0].reviewed
+    act(mut s, move head)
+    assert s.rev == 2
+    act(mut s, join_event(s, .Restore))
+    assert duration(s) == 120 && s.project.cut.clips[0].offset == 0
+    assert boundaries(s).is_empty() && s.joins.progress.recent.len() == 1
+    act(mut s, .Undo)
+    assert s.popup is .Tool { tool: .Cuts } && boundaries(s)[0].skipped == 10
+    assert boundaries(s)[0].reviewed
+}
+
+test "timeline join navigation from an approved MCP dialog includes the detached audio tail" {
+    let .Some(s) = example() else { assert false; return }
+    let audio = std.json.decode<clawcut.Source>(r#"{"id":"a","kind":"audio","frames":120,"audio":true}"#)?
+    s.project.assets.push(move audio)
+    let sound = std.json.decode<clawcut.Clip>(r#"{"id":"sound","track":"clipAudio","asset":"a","frames":120,"fade":false}"#)?
+    s.project.cut.clips.push(move sound)
+    s.project.cut.clips[0].offset = 10
+    s.project.cut.clips[0].frames = 80
+    let reply = submit_tool(mut s, "request_action", r#"{"action":"timelineCuts","revision":1}"#)
+    assert !reply.error && s.review is .Pending { .. } && s.popup is .Closed
+    act(mut s, .Decide { approve: true })
+    assert s.popup is .Tool { tool: .Cuts } && s.review is .Idle
+    let scene = ui.Scene.open<Action>(2048, 1100.0, 900.0)
+    scene.prefer(.Instant)
+    let sh = ui.FakeShell {}
+    let _ = scene.step_with(s, mut sh, ui.OutlineText {}, cuts_screen)
+    let row = ui.Id.root().child("tool").child("paper").child("body").child("example").child("navigate")
+    let .Some(jump) = scene.rect_of(row.child("Next").child("hit")) else { assert false; return }
+    scene.input_with(mut s, .Down { x: jump.x+5.0, y: jump.y+5.0 }, cuts_screen, handle)
+    scene.input_with(mut s, .Up { x: jump.x+5.0, y: jump.y+5.0 }, cuts_screen, handle)
+    assert s.frame == 0 && current_join(s, boundaries(s)) == 1 && s.joins.number.is_empty() && duration(s) == 120
+    act(mut s, join_event(s, .Play))
+    assert preview_frame(s) == 20 && audio_cues(s)[1].frames == 100
+    act(mut s, .Seek { frame: 7 })
+    assert preview_frame(s) == 7 && s.audition is .Idle
+    act(mut s, join_event(s, .Preview))
+    assert audio_cues(s)[1].frames == 100
+    act(mut s, .Dismiss)
+    assert s.popup is .Closed
+    assert s.audition is .Idle && s.joins.draft.is_none() && s.playback == .Paused
+    assert s.rev == 1 && s.past.is_empty() && s.selection.is_empty()
+}
+
+test "timeline join preview and restore use the same linked update and one undo" {
+    let .Some(s) = example() else { assert false; return }
+    let audio = std.json.decode<clawcut.Source>(r#"{"id":"a","kind":"audio","frames":120,"audio":true,"extractedFrom":{"asset":"source","stream":0}}"#)?
+    s.project.assets.push(move audio)
+    let link = clawcut.Recording { clipId: "clip", asset: "a", fresh: "linked" }
+    assert clawcut.place_audio(mut s.project.cut, [move link]).is_empty()
+    let ranges = json(r#"{"results":[{"ranges":[{"start":25,"end":45}]}]}"#)
+    assert !scanned(mut s, json("{}"), ranges, "batch").error
+    act(mut s, .Decide { approve: true })
+    act(mut s, .Tool { tool: .Cuts })
+    let before = s.rev
+    let past = s.past.len()
+    act(mut s, join_event(s, .Removed))
+    let isolated = preview_cut(s)
+    assert isolated.clips.len() == 2 && isolated.clips[1].linkedTo == .Some(isolated.clips[0].id.clone())
+    for item in isolated.clips {
+        assert item.offset == 25 && item.frames == 20 && item.start == 0
+        assert item.openingHold.is_none() && item.fade.as_bool() == .Some(false)
+    }
+    let sound = audio_cues(s)
+    assert sound.len() == 1 && sound[0].index == 1 && sound[0].offset == 25 && sound[0].frames == 20
+    act(mut s, join_event(s, .Stop))
+    act(mut s, join_event(s, .Play))
+    assert preview_frame(s) == 0 && audio_cues(s)[1].offset == 45
+    assert audio_cues(s)[1].delay == 25 && audio_cues(s)[1].frames == 60
+    act(mut s, join_event(s, .Auto))
+    act(mut s, join_event(s, .Restore))
+    assert s.rev == before
+    act(mut s, join_event(s, .Auto))
+    act(mut s, join_event(s, .Stop))
+    act(mut s, join_event(s, .Preview))
+    let draft = preview_cut(s)
+    assert preview_revision(s) != before && draft.clips[0].frames == 45
+    assert audio_cues(s)[0].frames == 45 && audio_cues(s)[1].delay == 45
+    assert s.review is .Idle && duration(s) == 100 && s.past.len() == past
+    provide { std.sys.MemFs } {
+        let clock = Transport {}
+        transport(mut s, mut clock, ".", 0)
+        transport(mut s, mut clock, ".", 3500)
+        assert s.audition is .FinishedCut { frame: 104, .. } && s.playback == .Paused && preview_revision(s) != before
+        assert std.json.encode(preview_cut(s)) == std.json.encode(draft)
+    }
+    act(mut s, join_event(s, .Restore))
+    assert std.json.encode(s.project.cut) == std.json.encode(draft)
+    assert boundaries(s)[0].skipped == 0 && s.past.len() == past+1
+    act(mut s, .Undo)
+    assert duration(s) == 100 && boundaries(s)[0].skipped == 20
+    act(mut s, .Redo)
+    assert duration(s) == 120 && s.popup is .Tool { tool: .Cuts }
+}
+
+test "timeline join offers Removed only for skipped footage" {
+    let .Some(s) = example() else { assert false; return }
+    s.project.cut.clips[0].offset = 10
+    s.project.cut.clips[0].frames = 80
+    let voice = std.json.decode<clawcut.Clip>(r#"{"id":"voice","track":"voice","asset":"source","frames":100,"fade":false}"#)?
+    s.project.cut.clips.push(move voice)
+    s.project.cut.markers = [clawcut.Marker { id: "a", text: "Caption", at: 0, kind: "phrase" }]
+    refresh_captions(mut s)
+    let original = std.json.encode(s.project.cut)
+    act(mut s, .Tool { tool: .Cuts })
+    act(mut s, .Captions { view: .Cuts })
+    assert current_caption(s, .Cuts) == "Caption"
+    let scene = ui.Scene.open<Action>(4096, 1050.0, 700.0)
+    scene.prefer(.Instant)
+    let sh = ui.FakeShell {}
+    let _ = scene.step_with(s, mut sh, ui.OutlineText {}, screen)
+    let controls = cut_viewer_id().child("controls")
+    assert scene.rect_of(controls.child("listen").child("Play across").child("hit")).is_some()
+    let removed = controls.child("comparison").child("Removed only").child("hit")
+    let .Some(box) = scene.rect_of(removed) else { assert false; return }
+    click(mut scene, mut s, box.x+box.w/2.0, box.y+box.h/2.0)
+    let _ = scene.step_with(s, mut sh, ui.OutlineText {}, screen)
+    assert s.audition is .Playing { mode: .Removed, frame: 0, stop: 10, .. }
+    let first = preview_revision(s)
+    assert first != s.rev && preview_cut(s).clips.len() == 1
+    assert !caption_available(s, .Cuts) && current_caption(s, .Cuts).is_empty()
+    assert audio_cues(s).len() == 1 && audio_cues(s)[0].frames == 10 && audio_cues(s)[0].offset == 0
+    act(mut s, .Captions { view: .Cuts })
+    act(mut s, join_event(s, .Auto))
+    act(mut s, join_event(s, .Restore))
+    act(mut s, join_event(s, .Auto))
+    act(mut s, join_event(s, .Play))
+    assert preview_revision(s) == first && s.review_captions
+    let stale = join_event(s, .Removed)
+    act(mut s, join_event(s, .Go { index: 1 }))
+    act(mut s, move stale)
+    assert s.audition is .Playing { mode: .Original, frame: 20, .. } && s.joins.draft.is_none() && s.frame == 0
+    act(mut s, join_event(s, .Stop))
+    scene.invalidate()
+    let _ = scene.step_with(s, mut sh, ui.OutlineText {}, screen)
+    scene.input_with(mut s, .Focus { id: removed }, screen, handle)
+    assert scene.focused() == removed
+    scene.input_with(mut s, .Key { key: .Enter }, screen, handle)
+    assert source_audition(s) && preview_revision(s) != first
+    assert preview_cut(s).clips[0].offset == 90 && preview_cut(s).clips[0].frames == 30
+    assert audio_cues(s).len() == 1 && audio_cues(s)[0].offset == 90
+    provide { std.sys.MemFs } {
+        let clock = Transport {}
+        transport(mut s, mut clock, ".", 100)
+        transport(mut s, mut clock, ".", 1099)
+        assert preview_frame(s) == 29
+        transport(mut s, mut clock, ".", 1100)
+        assert s.audition is .FinishedCut { frame: 29, .. } && s.joins.draft.is_some() && s.playback == .Paused
+    }
+    assert preview_revision(s) != s.rev && s.review_captions && !caption_available(s, .Cuts)
+    act(mut s, join_event(s, .Across))
+    assert preview_revision(s) == s.rev && s.review_captions && caption_available(s, .Cuts)
+    act(mut s, join_event(s, .Removed))
+    let bad = ""
+    frame_failed(mut s, audition_id(s), mut bad)
+    assert s.audition is .Failed { audio: false } && preview_revision(s) == s.rev
+    act(mut s, join_event(s, .Removed))
+    assert source_audition(s)
+    let _ = scene.step_with(s, mut sh, ui.OutlineText {}, screen)
+    scene.input_with(mut s, .Key { key: .Escape }, screen, handle)
+    assert s.popup is .Closed && s.playback == .Paused && s.joins.draft.is_none()
+    assert std.json.encode(s.project.cut) == original && s.rev == 1 && s.past.is_empty()
+}
+
+test "timeline join rejects partial reuse, ambiguous edges and held heads" {
+    let .Some(s) = example() else { assert false; return }
+    let a = s.project.cut.clips[0].clone()
+    a.frames = 40
+    let b = a.clone()
+    b.id = "b"
+    b.offset = 80
+    let c = a.clone()
+    c.id = "c"
+    c.offset = 79
+    s.project.cut.clips = [a.clone(), b.clone(), c.clone()]
+    act(mut s, .Tool { tool: .Cuts })
+    assert boundaries(s)[0].skipped == 0
+    act(mut s, join_event(s, .Restore))
+    let other = s.project.assets[0].clone()
+    other.id = "other"
+    s.project.assets.push(move other)
+    b.asset = .Some("other")
+    s.project.cut.clips = [move a, b.clone()]
+    assert boundaries(s)[0].skipped == 0
+    act(mut s, join_event(s, .Restore))
+    b.openingHold = .Some(3)
+    s.project.cut.clips = [move b]
+    assert boundaries(s)[0].skipped == 80 && boundaries(s)[0].blocked
+    act(mut s, join_event(s, .Restore))
+    act(mut s, join_event(s, .Preview))
+    assert s.audition is .PausedCut { mode: .Original, .. }
+    act(mut s, join_event(s, .Removed))
+    assert source_audition(s) && preview_cut(s).clips[0].openingHold.is_none()
+    assert s.project.cut.clips[0].openingHold == .Some(3)
+    assert s.rev == 1 && s.past.is_empty()
+}

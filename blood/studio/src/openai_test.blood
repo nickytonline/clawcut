@@ -1,0 +1,214 @@
+namespace studio
+
+test "OpenAI API is an explicit composer choice with no subscription or local models" {
+    let .Some(s) = example() else { assert false; return }
+    s.panel = .Chat
+    s.models = .Unavailable
+    s.composer = loaded_skills([])
+    s.question.set("Summarize my demo")
+    let scene = ui.Scene.open<Action>(4096, 1050.0, 700.0)
+    let sh = ui.FakeShell {}
+    scene.prefer(.Instant)
+    setup_click(mut scene, mut s, model_trigger(.Right))
+    let _ = scene.step_with(s, mut sh, ui.OutlineText {}, screen)
+    let api = picker_paper().child("list").child("api").child("hit")
+    assert scene.rect_of(api).is_some()
+    assert scene.a11y.speak(api).contains("OpenAI API · gpt-4.1-mini")
+    setup_click(mut scene, mut s, api)
+    assert s.models is .Saving { name: "@openai", .. }
+    assert s.model.is_empty() && s.chat is .Idle && s.dialogue.turns.is_empty()
+    assert s.question.value == "Summarize my demo" && s.rev == 1
+}
+
+test "OpenAI API selection uses the device file and survives unrelated catalogs and managing ChatGPT" {
+    let .Some(s) = sharing_example() else { assert false; return }
+    s.setup.root = "/project"
+    s.once_names = .Some(["Overview"])
+    let scene = ui.Scene.open<Action>(4096, 1050.0, 700.0)
+    let sh = ui.FakeShell {}
+    scene.prefer(.Instant)
+    let api = picker_paper().child("list").child("api").child("hit")
+    setup_click(mut scene, mut s, model_trigger(.Right))
+    let _ = scene.step_with(s, mut sh, ui.OutlineText {}, screen)
+    scene.input_with(mut s, .Key { key: .Down }, screen, handle)
+    let _ = scene.step_with(s, mut sh, ui.OutlineText {}, screen)
+    assert scene.focused() == api
+    scene.input_with(mut s, .Key { key: .Escape }, screen, handle)
+    assert s.model == "@chatgpt/gpt-5.6" && sharing_scope(s) == .Once
+    setup_click(mut scene, mut s, model_trigger(.Right))
+    let _ = scene.step_with(s, mut sh, ui.OutlineText {}, screen)
+    scene.input_with(mut s, .Key { key: .End }, screen, handle)
+    let _ = scene.step_with(s, mut sh, ui.OutlineText {}, screen)
+    scene.input_with(mut s, .Key { key: .Up }, screen, handle)
+    let _ = scene.step_with(s, mut sh, ui.OutlineText {}, screen)
+    scene.input_with(mut s, .Key { key: .Enter }, screen, handle)
+    assert s.models is .Saving { name: "@openai", .. }
+    provide { std.sys.MemFs, std.sys.Random.Fixed } {
+        for dir in ["/project", "/device"] { assert (try std.sys.Fs.make_dir_all(dir)).is_ok() }
+        save_model(mut s, "/device")
+        assert approved_provider("/project", "/device", API_CHOICE) && !approved_provider("/project", "/device", "@chatgpt/gpt-5.6")
+        assert s.model == API_CHOICE && model_label(s) == "OpenAI API · gpt-4.1-mini"
+        assert s.popup is .Closed && model_ready(s) && sharing_scope(s) == .Off
+        let previous = s.sequence
+        act(mut s, .Setup { event: .Agent })
+        assert s.provider_tab == .ChatGPT && link_state(s, .ChatGPT) == .Idle
+        finish_models(mut s, previous, r#"["local"]"#)
+        assert s.models is .Checking { .. }
+        finish_models(mut s, s.sequence, r#"["@openai"]"#)
+        assert s.models is .Unavailable
+        models_event(mut s, .Browse { plan: .OpenAI })
+        assert s.provider_tab == .ChatGPT
+        act(mut s, .Dismiss)
+        finish_models(mut s, s.sequence, r#"["local"]"#)
+        assert s.provider_tab == .Ollama && s.model == API_CHOICE && model_ready(s)
+        let .Some(next) = example() else { assert false; return }
+        next.setup.root = "/project"
+        restore_model(mut next, "/device", "")
+        assert next.model == API_CHOICE && !missing_model(next)
+        assert write(native_path("/device","model-choice"), "local")
+        assert !approved_provider("/project", "/device", API_CHOICE)
+        assert s.rev == 1 && s.past.is_empty() && s.question.value == "What is in Media?"
+    }
+}
+
+test "OpenAI API refuses project authorization, failed writes, automatic selection and launch overrides" {
+    let .Some(s) = example() else { assert false; return }
+    s.panel = .Chat
+    s.setup.root = "/project"
+    assert launch_options(["--openclaw", API_CHOICE], ".").is_none()
+    refresh_models(mut s)
+    finish_models(mut s, s.sequence, r#"["@openai"]"#)
+    assert s.model.is_empty() && s.models is .Unavailable
+    provide { std.sys.MemFs, std.sys.Random.Fixed } {
+        assert (try std.sys.Fs.make_dir_all("/project/settings")).is_ok()
+        assert write(native_path("/project/settings","model-choice"), API_CHOICE)
+        restore_model(mut s, "/project/settings", "")
+        assert s.model.is_empty() && !approved_provider("/project", "/project/settings", API_CHOICE)
+        s.model = "local"
+        s.models = .Ready { names: ["local"] }
+        act(mut s, .Setup { event: .PickModel })
+        models_event(mut s, .Choose { name: API_CHOICE })
+        save_model(mut s, "/missing")
+        assert s.models is .SaveFailed { .. } && model_ready(s) && s.model == "local"
+        models_event(mut s, .Choose { name: API_CHOICE })
+        assert s.models is .SaveFailed { .. } && s.chat is .Idle
+        act(mut s, .Dismiss)
+        act(mut s, .Setup { event: .PickModel })
+        models_event(mut s, .Choose { name: API_CHOICE })
+        save_model(mut s, "/project/settings")
+        assert s.models is .SaveFailed { .. } && s.model == "local"
+    }
+}
+
+test "OpenAI API transcript access is independent of ChatGPT and MCP and revocation cancels a local search" {
+    let .Some(s) = example() else { assert false; return }
+    s.model = API_CHOICE
+    s.panel = .Chat
+    s.setup.root = "project"
+    speech_example(mut s)
+    let scene = ui.Scene.open<Action>(4096, 900.0, 642.0)
+    scene.prefer(.Instant)
+    let rows = transcript_paper().child("access")
+    let recipient = rows.child("OpenAI API")
+    provide { std.sys.MemFs } {
+        read_access(mut s, ".", "project", false)
+        assert !agent_allowed(s, .OpenAI)
+        setup_click(mut scene, mut s, recipient.child("Allow").child("hit"))
+        assert !agent_allowed(s, .OpenAI)
+        save_access(mut s, ".")
+        assert agent_allowed(s, .OpenAI) && !agent_allowed(s, .ChatGPT) && !agent_allowed(s, .Copilot) && !share_speech(s)
+        assert !speech_allowed(read_agent_rule(".", "other", .OpenAI))
+        act(mut s, .Dismiss)
+        s.question.set("Transcript: dashboard")
+        assert !remote_request(s, draft_route(s))
+        ask(mut s)
+        assert local_turn(s) && s.chat is .Queued { .. }
+        let raw = search_request(s, .OpenAI, "rev", s.question.value) ?? ""
+        let .Ok(request) = try std.json.decode<AgentSearch>(raw) else { assert false; return }
+        assert request.recipient == "OpenAI API"
+        s.chat = .Waiting { id: s.sequence, revision: s.rev, since: 0 }
+        act(mut s, .Setup { event: .Transcripts })
+        change_access(mut s, .AgentProject { recipient: .ChatGPT, choice: .Allow })
+        assert s.chat is .Waiting { .. }
+        change_access(mut s, .AgentProject { recipient: .OpenAI, choice: .Block })
+        act(mut s, .Dismiss)
+        assert s.chat is .Cancelling { local: true, .. } && agent_allowed(s, .ChatGPT)
+        assert broker_search(Speech {}, ".", "project", request) == r#"{"status":"blocked"}"#
+        received(mut s, s.sequence, r#"{"status":"matched","frame":41,"approximate":false}"#)
+        assert s.frame == 0 && s.dialogue.turns.is_empty() && s.rev == 1
+    }
+}
+
+test "OpenAI API discloses the billing route, binds confirmation and projects only reviewed context" {
+    let .Some(s) = sharing_example() else { assert false; return }
+    s.model = API_CHOICE
+    s.provider_tab = .Ollama
+    s.models = .Unavailable
+    let scene = ui.Scene.open<Action>(4096, 1050.0, 700.0)
+    scene.prefer(.Instant)
+    let sh = ui.FakeShell {}
+    let _ = scene.step_with(s, mut sh, ui.OutlineText {}, screen)
+    let button = composer_id(.Right).child("sharing").child("hit")
+    assert scene.a11y.speak(button).contains("OpenAI (API billing) · Message & timeline")
+    setup_click(mut scene, mut s, button)
+    assert s.popup is .Sharing && s.dialogue.turns.is_empty()
+    let _ = scene.step_with(s, mut sh, ui.OutlineText {}, screen)
+    scene.input_with(mut s, .Key { key: .Escape }, screen, handle)
+    assert s.popup is .Closed
+    ask(mut s)
+    assert s.disclosure is .Confirming { draft } && draft.model == API_CHOICE && s.dialogue.turns.is_empty()
+    act(mut s, .Sharing { event: .Cancel })
+    assert s.chat is .Idle && s.question.value == "What is in Media?"
+    set_question(mut s.question, "What is in Media?\nExplain \"cuts\" and C:\\demo.")
+    let .Some(ctx) = preview_context(s, draft_route(s)) else { assert false; return }
+    let input = api_input("sk-fixture",ctx) ?? ""
+    assert input.starts_with("header = \"Authorization: Bearer sk-fixture\"\ndata-binary = ")
+    let lines = input.lines()
+    assert lines.len() == 2
+    let body = std.json.decode<str>(lines[1][14..lines[1].len()].clone()) ?? ""
+    assert !body.contains("sk-fixture") && !body.contains("Overview") && !body.contains("media/private")
+    let data = json(body)
+    assert value(data,"model") == API_MODEL && prop(data,"stream").as_bool() == .Some(false)
+    let .List { items } = prop(data,"messages") else { assert false; return }
+    assert items.len() == 2 && value(items[1],"content") == provider_context(ctx)
+    for key in ["", "bad key", "bad\nheader", "quote\"", "bad\\key", std.text.repeat("x",1025)] {
+        assert api_input(key,ctx).is_none()
+    }
+}
+
+test "OpenAI API accepts only complete successful assistant text responses" {
+    let body = r#"{"choices":[{"finish_reason":"stop","message":{"role":"assistant","content":"answer"}}]}"#
+    let response = "$body\n200"
+    assert api_answer(response) == .Some("answer")
+    for bad in [body.clone(), "$body\n302", "$body\n401", response.replace("stop","length"),
+        response.replace("assistant","user"), response.replace("answer",""),
+        response.replace("\"role\"", "\"tool_calls\":[],\"role\""),
+        response.replace("\"role\"", "\"refusal\":\"no\",\"role\""),
+        response.replace("\"choices\"","\"error\":{},\"choices\""),
+        response.replace("\"choices\"","\"choices\":[],\"choices\"")] {
+        assert api_answer(bad).is_none()
+    }
+}
+
+test "OpenAI API asks separately before sharing a page even when direct sending is on" {
+    let .Some(s) = sharing_example() else { assert false; return }
+    s.worker = .Running
+    s.model = API_CHOICE
+    s.provider_tab = .Ollama
+    s.models = .Unavailable
+    s.sharing = .Ready { prefs: SharingPrefs { key: skill_stamp("test", []), direct: true, project: true } }
+    s.question.set(RESEARCH_QUESTION)
+    act(mut s, .Ask)
+    assert s.disclosure is .Confirming { draft } && draft.model == API_CHOICE && draft.names.is_none()
+    let .Some(ctx) = preview_context(s, draft_route(s)) else { assert false; return }
+    let raw = api_input("sk-fixture",ctx) ?? ""
+    assert raw.contains("[URL]") && !raw.contains("example.com") && !raw.contains("token=local")
+    act(mut s, .Sharing { event: .Send })
+    let .Some(reply) = research_reply(mut s, RESEARCH_READ) else { assert false; return }
+    received(mut s, 1, reply)
+    web_fixture_reply(mut s, RESEARCH_PAGE)
+    assert s.chat is .Web { turn } && turn.phase is .Share { .. }
+    s.model = "@chatgpt/gpt-4.1-mini"
+    act(mut s, .Web { id: 1, hop: 0, event: .SendExcerpt })
+    assert s.chat is .Idle && s.dialogue.turns[0].result is .Some(.Failed { .. })
+}

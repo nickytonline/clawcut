@@ -1,0 +1,221 @@
+namespace studio
+
+// Preview and export share the sample grid, per-track gain and mix order.
+// A single ffplay pipe spans all monitor windows. A replacement (including
+// pause) retires the entire process group before opening a new audio device.
+priv const MAX_INPUTS: u64 = 24
+
+@derive(std.Json)
+priv struct Sound { path: str, start: i64, offset: i64, frames: i64, music: bool }
+
+priv fn audio_mix(mut cmd: std.sys.Command, sounds: Vec<Sound>, frames: i64, first: u64) -> str {
+    let graph = "anullsrc=r=48000:cl=stereo,atrim=end_sample=${1600*frames}[silent];"
+    let labels = "[silent]"
+    for i in 0..sounds.len() {
+        let s = sounds[i]
+        safe_input(mut cmd, "", CONTAINERS)
+        // Match the reference monitor's two-second preroll for indexed
+        // sources. Rebase the sample grid by precisely the input seek.
+        let seek = match suffix(s.path) {
+            "mp4" | "m4a" | "mov" | "wav" | "flac" => std.num.max(0, s.offset/30-2),
+            _ => 0i64,
+        }
+        if seek > 0 { add_args(mut cmd, ["-ss", "$seek"]) }
+        add_args(mut cmd, ["-i", s.path.clone()])
+        let gain = if s.music { "0.18" } else { "1" }
+        let range = clawcut.audio_range(s.offset-seek*30, s.frames)
+        graph.push("[${first+i}:a:0]$range,asetpts=PTS-STARTPTS,volume=$gain,adelay=${s.start*1600}S:all=1[a$i];")
+        labels.push("[a$i]")
+    }
+    graph.push("${labels}amix=inputs=${sounds.len()+1}:duration=first:normalize=0[sound]")
+    move graph
+}
+
+priv fn slice_sounds(sounds: Vec<Sound>, first: i64, end: i64) -> Vec<Sound> {
+    let batch = Vec.new<Sound>()
+    for s in sounds {
+        let start = std.num.max(first, s.start)
+        let frames = std.num.min(end, s.start+s.frames)-start
+        if frames <= 0 { continue }
+        batch.push(Sound { path: s.path.clone(), offset: s.offset+start-s.start, frames, start: start-first, music: s.music })
+    }
+    move batch
+}
+
+// Overlapping runs stay in floating point until the last mix. A monitor
+// window with >24 simultaneous inputs is capped at two seconds.
+priv fn grouped(sounds: Vec<Sound>, folder: str, stop: str = "") -> Option<Vec<Sound>> needs { std.sys.Process, std.sys.Fs } {
+    if sounds.len() <= MAX_INPUTS { return .Some(sounds.clone()) }
+    let ordered = sounds.clone()
+    ordered.sort_by_key { s => s.start }
+    let result = Vec.new<Sound>()
+    let i = 0u64
+    while i < ordered.len() {
+        let batch = ordered.slice(i, std.num.min(ordered.len(), i+MAX_INPUTS))
+        let start = batch[0].start
+        let frames = 0i64
+        for s in mut batch {
+            s.start -= start
+            frames = std.num.max(frames, s.start+s.frames)
+        }
+        let path = "$folder/mix-$i.wav"
+        discard(path)
+        let cmd = ffmpeg()
+        let graph = audio_mix(mut cmd, batch, frames, 0)
+        add_args(mut cmd, ["-filter_complex", graph, "-map", "[sound]", "-c:a", "pcm_f32le", "-rf64", "auto", path.clone()])
+        if !run_encoder(cmd, stop) { return .None }
+        result.push(Sound { path, start, frames, offset: 0, music: false })
+        i += MAX_INPUTS
+    }
+    .Some(move result)
+}
+
+priv fn stream_to(cmd: std.sys.Command, mut sink: std.sys.IoChild, stop: str = "") -> bool needs { std.sys.Fs, std.sys.Process } {
+    let source = std.sys.spawn_io(cmd, std.sys.SpawnOptions { stdin: .Null, stdout: .Capture,
+        stderr: .Null, own_group: false, reset_sigpipe: true }) ?? return false
+    defer source.abort()
+    let bytes = std.bytes.Bytes.new()
+    // A raw video frame can span hundreds of pipe reads.
+    let streamed = 0u64
+    loop {
+        bytes.clear()
+        if stop.is_empty() {
+            if (source.read_stdout_some(mut bytes) ?? return false) == 0 { break }
+        } else {
+            if streamed == 0 && export_stopped(stop) { return false }
+            let n = source.read_stdout_within(mut bytes, 50_000_000) catch {
+                std.sys.IoError { kind, .. } => {
+                    if kind != .TimedOut { return false }
+                    streamed = 0
+                    continue
+                }
+            }
+            if n == 0 { break }
+            streamed += n
+            if streamed >= 1048576 { streamed = 0 }
+        }
+        sink.write_all(bytes.view_of()) catch { std.sys.IoError { .. } => return false }
+    }
+    (source.wait_within(5_000_000_000) ?? return false) is .Some(.Code { code: 0 })
+}
+
+priv fn audio_sink(layout: str) -> Option<std.sys.IoChild> needs { std.sys.Process } {
+    let player = std.sys.command("ffplay")
+    add_args(mut player, ["-nodisp", "-autoexit", "-loglevel", "error", "-protocol_whitelist", "pipe",
+        "-probesize", "64", "-analyzeduration", "1", "-f", "s16le", "-sample_rate", "48000", "-ch_layout", layout.clone(), "-i", "pipe:0"])
+    let sink = std.sys.spawn_io(player, std.sys.SpawnOptions { stdin: .Pipe, stdout: .Null, stderr: .Null,
+        own_group: false, reset_sigpipe: true }) ?? return .None
+    .Some(move sink)
+}
+
+priv fn read_sounds(folder: str) -> Option<Vec<Sound>> needs { std.sys.Fs } {
+    let sounds = std.json.decode<Vec<Sound>>(bounded_file("$folder/sounds", 8388608) ?? return .None) ?? return .None
+    if sounds.is_empty() || sounds.len() > 500 { return .None }
+    for s in sounds {
+        if s.start < 0 || s.start > 648000 || s.frames < 1 || s.frames > 648000 ||
+            s.offset < 0 || s.offset > 648000-s.frames || !regular(s.path) || (std.sys.Fs.resolve(s.path) ?? "") != s.path { return .None }
+    }
+    .Some(move sounds)
+}
+
+priv fn play_audio(folder: str) -> u8 needs { std.sys.Fs, std.sys.Process } {
+    let sounds = read_sounds(folder) ?? return 1
+    let end = 0i64
+    for s in sounds { end = std.num.max(end, s.start+s.frames) }
+    let sink = audio_sink("stereo") ?? return 1
+    defer sink.abort()
+    let first = 0i64
+    while first < end {
+        let starts = Vec.new<i64>()
+        for s in sounds { if s.start+s.frames > first { starts.push(s.start) } }
+        starts.sort()
+        let stop = starts.get(MAX_INPUTS) ?? end
+        if stop <= first { stop = std.num.min(first+60, end) }
+        let batch = grouped(slice_sounds(sounds, first, stop), folder) ?? return 1
+        let cmd = ffmpeg()
+        let graph = audio_mix(mut cmd, batch, stop-first, 0)
+        add_args(mut cmd, ["-filter_complex", graph, "-map", "[sound]", "-ar", "48000", "-ac", "2", "-c:a", "pcm_s16le", "-f", "s16le", "pipe:1"])
+        if !stream_to(cmd, mut sink) { return 1 }
+        first = stop
+    }
+    sink.close_stdin()
+    if (sink.wait_within(15_000_000_000) ?? return 1) is .Some(.Code { code: 0 }) { 0 } else { 1 }
+}
+
+priv fn start_monitor(b: Broker, job: MonitorJob) -> Option<std.sys.IoChild> needs { std.sys.Fs, std.sys.Process } {
+    let sounds = Vec.new<Sound>()
+    for cue in job.cues {
+        let item = if cue.shared { b.shared.get(cue.index) ?? return .None } else { b.doc.assets.get(cue.index) ?? return .None }
+        let frames = prop(item, "frames").as_i64() ?? return .None
+        if !(prop(item, "audio").as_bool() ?? false) || cue.frames < 1 || cue.frames > 648000 || frames < cue.frames ||
+            cue.offset < 0 || cue.offset > frames-cue.frames { return .None }
+        let path = media_path(if cue.shared { b.library } else { b.root }, item) ?? {
+            if job.scrub.is_some() { continue }
+            return .None
+        }
+        sounds.push(Sound { path, start: cue.delay, offset: cue.offset, frames: cue.frames, music: cue.music })
+    }
+    if !write("${b.session}/sounds", std.json.encode(sounds)) { return .None }
+    let cmd = std.sys.command(std.sys.Process.self_path() ?? return .None)
+    if job.scrub is .Some(first) {
+        add_args(mut cmd, ["--scrub-audio", b.session.clone(), "${job.serial}", "$first"])
+    } else { add_args(mut cmd, ["--play-audio", b.session.clone()]) }
+    // The scrub worker watches this pipe for a lost broker between moves.
+    let options = std.sys.SpawnOptions { stdin: .Null, stdout: .Null, stderr: .Null,
+        own_group: true, reset_sigpipe: true }
+    if job.scrub.is_some() { options.stdin = .Pipe }
+    .Some(std.sys.spawn_io(cmd, options) ?? return .None)
+}
+
+priv enum Listening {
+    Idle
+    Playing { serial: u64, child: std.sys.IoChild }
+    Scrubbing { serial: u64, child: Option<std.sys.IoChild> }
+}
+
+priv fn monitor_audio(b: Broker, move state: Listening) -> Listening needs { std.sys.Fs, std.sys.Process } {
+    let request = "${b.session}/monitor.json"
+    let result = "${b.session}/monitor-result"
+    let next = "${b.session}/monitor-current"
+    let replace = (try std.sys.Fs.rename(request, next)).is_ok()
+    match move state {
+        .Idle => {},
+        .Scrubbing { serial, child } => {
+            if move child is .Some(process) {
+                if !replace && (process.try_wait() ?? .Some(.Unknown)).is_none() {
+                    return .Scrubbing { serial, child: .Some(move process) }
+                }
+                process.abort()
+            }
+            if !replace { return .Scrubbing { serial, child: .None } }
+        },
+        .Playing { serial, child } => {
+            if !replace {
+                let exit = child.try_wait() ?? .Some(.Unknown)
+                if exit.is_none() { return .Playing { serial, child: move child } }
+                let status = if exit is .Some(.Code { code: 0 }) { "done" } else { "error" }
+                let _ = write(result, "$status-$serial")
+            }
+            child.abort()
+        },
+    }
+    if !replace { return .Idle }
+    let job = std.json.decode<MonitorJob>(take(next) ?? "") ?? return .Idle
+    if job.scrub.is_some() {
+        let child: Option<std.sys.IoChild> = if job.cues.is_empty() { .None } else { start_monitor(b, job) }
+        return .Scrubbing { serial: job.serial, child: move child }
+    }
+    if job.cues.is_empty() { return .Idle }
+    if move start_monitor(b, job) is .Some(child) { return .Playing { serial: job.serial, child: move child } }
+    let _ = write(result, "error-${job.serial}")
+    .Idle
+}
+
+test "media audio windows retain offset, delay and track gain across a boundary" {
+    let s = Sound { path: "take", offset: 7, frames: 120, start: 30, music: true }
+    let batch = slice_sounds([s.clone()], 60, 100)
+    assert batch.len() == 1 && batch[0].offset == 37 && batch[0].frames == 40 && batch[0].start == 0
+    let cmd = ffmpeg()
+    let graph = audio_mix(mut cmd, [s], 150, 2)
+    assert graph.contains("[2:a:0]") && graph.contains("volume=0.18,adelay=48000S") && graph.contains("end_sample=240000")
+}

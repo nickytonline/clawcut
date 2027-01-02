@@ -1,0 +1,187 @@
+namespace studio
+
+// Creating -> Verifying -> Transferring -> Rendering -> Cleaning. Once
+// creation starts every error, cancellation and deadline goes to Cleaning.
+// A verified workload is required to copy pixels; a clean exit and independent
+// cgroup event check are required to accept even a complete frame stream.
+priv enum RenderPhase {
+    Creating
+    Verifying
+    Transferring { limits: VerifiedLimits }
+    Rendering { limits: VerifiedLimits }
+    Cleaning { result: str }
+}
+
+priv struct Docker { cli: str, env: Vec<str> }
+priv struct Offline {
+    os: OpenShell, docker: Docker, name: str, image: str, policy: str
+    budget: RenderBudget, deadline: u64
+}
+priv struct Workload { id: str, container: str }
+priv const RENDER_FAILED: str = r#"{"error":"Preview failed."}"#
+
+priv fn docker_cli(root: str, os: OpenShell) -> Option<Docker> needs { std.sys.Fs, std.sys.Env } {
+    let windows = std.os.target() == .Windows
+    let paths = (std.sys.Env.var("PATH") ?? "").split(if windows { ";" } else { ":" })
+    if windows {
+        paths.push(native_path(std.sys.Env.var_non_empty("ProgramFiles") ?? "C:\\Program Files", "Docker\\Docker\\resources\\bin"))
+    } else {
+        for dir in ["/usr/local/bin", "/usr/bin", "/opt/homebrew/bin", "/Applications/Docker.app/Contents/Resources/bin"] {
+            paths.push(dir.clone())
+        }
+        if std.sys.home_dir() is .Some(home) { paths.push("$home/.docker/bin") }
+    }
+    for dir in paths {
+        if !absolute(dir) { continue }
+        let path = native_path(dir, if windows { "docker.exe" } else { "docker" })
+        let cli = std.sys.Fs.resolve(std.sys.which(path, .BinaryOnly) ?? continue) ?? continue
+        // OrbStack dispatches docker-tools by argv[0]. Check both the PATH
+        // entry and its resolved target, then preserve the installed alias.
+        if !outside_project(root, path) || !outside_project(root, cli) { return .None }
+        let env = os.env.clone()
+        for key in ["DOCKER_HOST", "DOCKER_CONTEXT", "DOCKER_CONFIG", "XDG_RUNTIME_DIR"] {
+            if std.sys.Env.var_non_empty(key) is .Some(text) { env.push("$key=$text") }
+        }
+        return .Some(Docker { cli: path, env })
+    }
+    .None
+}
+
+priv fn milliseconds_left(deadline: u64, cap: u64) -> u64 needs { std.sys.Clock } {
+    let now = std.sys.Clock.now()
+    if now >= deadline { return 0 }
+    std.num.min(cap, (deadline-now)/1_000_000)
+}
+
+priv fn docker_run(job: Offline, args: Vec<str>, cleanup: bool = false) -> Option<str>
+    needs { std.sys.Process, std.sys.Clock, std.os.Libc, PipeInput } {
+    let ms = if cleanup { 3000u64 } else { milliseconds_left(job.deadline, 120000) }
+    let cmd = std.sys.command(job.docker.cli)
+    cmd.env = .Some(job.docker.env.clone())
+    cmd.timeout_ns = ms*1_000_000
+    add_args(mut cmd, args)
+    bounded_command(cmd, 65536, ms, "", cleanup)
+}
+
+priv fn guest(job: Offline, args: Vec<str>) -> Vec<str> {
+    let cmd: Vec<str> = ["sandbox", "exec", "-n", job.name.clone(), "--no-tty", "--no-login-shell", "--timeout", "185", "--",
+        "/usr/bin/python3", "-IB", "/usr/local/lib/render.py"]
+    for arg in args { cmd.push(arg.clone()) }
+    move cmd
+}
+
+priv fn sandbox_id(name: str, raw: str) -> Option<str> {
+    let info = json(raw)
+    if !unique_keys(info) || value(info, "name") != name { return .None }
+    let id = value(info, "id")
+    if (std.Uuid.parse(id) ?? return .None).text() != id { return .None }
+    .Some(move id)
+}
+
+priv fn constrain(job: Offline) -> Option<Workload>
+    needs { std.sys.Process, std.sys.Clock, std.os.Libc, PipeInput } {
+    let name = job.name
+    let policy = shell_run(job.os, ["policy", "get", name.clone(), "--full", "-o", "json"],
+        1048576, milliseconds_left(job.deadline, 15000)) ?? return .None
+    if !effective_policy(policy, json("{}"), true) { return .None }
+    let raw = shell_run(job.os, ["sandbox", "get", name.clone(), "-o", "json"],
+        1048576, milliseconds_left(job.deadline, 15000)) ?? return .None
+    let id = sandbox_id(name, raw) ?? return .None
+    let list = docker_run(job, ["ps", "--no-trunc", "--quiet",
+        "--filter", "label=openshell.ai/managed-by=openshell",
+        "--filter", "label=openshell.ai/sandbox-name=$name",
+        "--filter", "label=openshell.ai/sandbox-id=$id",
+        "--filter", "label=openshell.ai/isolation-role=sandbox"]) ?? return .None
+    let container = list.trim().clone()
+    if container.len() != 64 || !std.enc.is_lower_hex(container) { return .None }
+    let raw_cap = docker_run(job, ["inspect", "--format", "{{json .HostConfig.PidsLimit}}", container.clone()]) ?? return .None
+    let current = if raw_cap.trim() == "null" { 0i64 } else { std.num.parse_i64(raw_cap.trim()) ?? return .None }
+    let cap = if current > 0 { std.num.min(current, 64) } else { 64i64 }
+    let _ = docker_run(job, ["update", "--memory-swap", "${job.budget.memory*MIB}", "--pids-limit",
+        "$cap", container.clone()]) ?? return .None
+    .Some(Workload { id, container })
+}
+
+// Gateway deletion can return before Docker has retired the workload. If
+// creation was interrupted delete again by name, including after a lost reply.
+priv fn clean_offline(job: Offline, work: Option<Workload>) -> bool
+    needs { std.sys.Process, std.sys.Clock, std.os.Libc, PipeInput } {
+    let label = if work is .Some(w) { "sandbox-id=${w.id}" } else { "sandbox-name=${job.name}" }
+    let acknowledged = false
+    for attempt in 0..2 {
+        if shell_run(job.os, ["sandbox", "delete", job.name.clone()], 65536, 3500, "", true).is_some() {
+            acknowledged = true
+        }
+        let deadline = std.sys.Clock.now() + if attempt == 0 { 2_000_000_000u64 } else { 5_000_000_000u64 }
+        loop {
+            let result = docker_run(job, ["ps", "--all", "--quiet", "--filter", "label=openshell.ai/$label"], true)
+            if result is .Some(raw) && raw.trim().is_empty() && (work.is_some() || (acknowledged && attempt == 1)) {
+                return true
+            }
+            if std.sys.Clock.now() >= deadline { break }
+            std.sys.Clock.sleep(std.time.millis(150))
+        }
+    }
+    false
+}
+
+priv fn offline(job: Offline, dir: str, spec: PictureJob) -> str
+    needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.os.Libc, PipeInput } {
+    let budget = job.budget
+    let memory = budget.memory*MIB
+    if budget.memory > 2048 {
+        let total = docker_run(job, ["info", "--format", "{{.MemTotal}}"]) ?? return RENDER_FAILED
+        if (std.num.parse_u64(total.trim()) ?? return RENDER_FAILED) < memory {
+            return limit_reply("Docker has less memory than requested. Lower render memory and retry.", "dockerMemory", budget.memory)
+        }
+    }
+    let work: Option<Workload> = .None
+    let phase = RenderPhase.Creating
+    loop {
+        phase = match move phase {
+            .Creating => {
+                let created = shell_run(job.os, ["sandbox", "create", "--name", job.name.clone(), "--detach", "--no-keep",
+                    "--no-auto-providers", "--cpu", "2", "--memory", "$memory", "--from", job.image.clone(),
+                    "--policy", job.policy.clone(), "--", "/usr/bin/sleep", "185"], 1048576, milliseconds_left(job.deadline, 120000))
+                if created.is_some() { RenderPhase.Verifying } else { RenderPhase.Cleaning { result: RENDER_FAILED } }
+            },
+            .Verifying => {
+                work = constrain(job)
+                let probe = if work.is_some() {
+                    shell_run(job.os, guest(job, ["probe", "${budget.file*MIB}", "$memory", "64"]),
+                        128, milliseconds_left(job.deadline, 30000)) ?? ""
+                } else { "" }
+                if probe_limits(budget, probe) is .Some(limits) { RenderPhase.Transferring { limits } }
+                else { RenderPhase.Cleaning { result: RENDER_FAILED } }
+            },
+            .Transferring { limits } => {
+                if work is .Some(w) && (!spec.stream || transfer_rgb(job, w, dir, spec.frames)) {
+                    RenderPhase.Rendering { limits }
+                } else { RenderPhase.Cleaning { result: RENDER_FAILED } }
+            },
+            .Rendering { limits } => RenderPhase.Cleaning { result: receive_render(job, dir, spec, limits) ?? RENDER_FAILED },
+            .Cleaning { result } => {
+                if !clean_offline(job, work) { return RENDER_FAILED }
+                return result
+            },
+        }
+    }
+}
+
+test "offline workload identity requires a unique gateway UUID and the requested sandbox" {
+    let id = "091e9ad9-1bd1-4570-86b6-16b402f71ce7"
+    let raw = "{\"name\":\"cc-test\",\"id\":\"$id\"}"
+    assert sandbox_id("cc-test", raw) == .Some(id.clone())
+    assert sandbox_id("cc-other", raw).is_none()
+    assert sandbox_id("cc-test", "{\"name\":\"cc-test\",\"id\":\"other\",\"id\":\"$id\"}").is_none()
+}
+
+test "offline policy rejects web rules, extra mounts and a writable source" {
+    let policy = r#"{"status":"effective","scope":"sandbox","policy_source":"sandbox","policy":{"network_policies":{},"landlock":{"compatibility":"hard_requirement"},"process":{"run_as_user":"1000","run_as_group":"1000"},"filesystem_policy":{"include_workdir":false,"read_only":["/usr","/clip.z","/sys/fs/cgroup/cpu.max"],"read_write":["/sandbox","/tmp"]}}}"#
+    assert effective_policy(policy, .Null, true)
+    assert !effective_policy(policy, json("{}"))
+    assert !effective_policy(policy.replace("{}", "{\"project_assets\":{}}"), .Null, true)
+    assert !effective_policy(policy.replace("/usr", "/proc"), .Null, true)
+    assert !effective_policy(policy.replace("/tmp", "/clip.z"), .Null, true)
+    assert !effective_policy(policy.replace("hard_requirement", "best_effort"), .Null, true)
+}

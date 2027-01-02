@@ -1,0 +1,84 @@
+namespace studio
+
+priv fn rename_fixture() -> Option<Editor> {
+    let doc = document(r#"{"version":1,"name":"Project A","assets":[{"id":"a","kind":"image","name":"Opening take.png","frames":120,"audio":false}],"clips":[],"notes":[],"markers":[],"portrait":false}"#) ?? return .None
+    .Some(Editor { project: project(doc) ?? return .None })
+}
+
+test "asset rename context menu and F2 never open another project" {
+    provide { ui.WindowHost } {
+        for menu in [true, false] {
+            let .Some(s) = rename_fixture() else { assert false; return }
+            let scene = ui.Scene.open<Action>(4096, 1400.0, 900.0)
+            scene.prefer(.Instant)
+            let sh = ui.Window.headless(.Dark)
+            let _ = scene.step_with(s, mut sh, ui.OutlineText {}, screen)
+            if menu {
+                right_click(mut sh, mut scene, mut s, 63, 210)
+                click(mut scene, mut s, 110.0, 271.0)
+            } else {
+                click(mut scene, mut s, 63.0, 210.0)
+                let _ = scene.step_with(s, mut sh, ui.OutlineText {}, screen)
+                scene.input_with(mut s, .Key { key: .F { n: 2 } }, screen, handle)
+            }
+            assert s.popup is .Confirm { task: .Rename, target: .Asset { index: 0, shared: false } }
+            let _ = scene.step_with(s, mut sh, ui.OutlineText {}, screen)
+            select_text(mut scene, mut s, 0)
+            assert scene.focused() == draft_id()
+            scene.input_with(mut s, .Commit { text: "Other shot" }, screen, handle)
+            let _ = scene.step_with(s, mut sh, ui.OutlineText {}, screen)
+            scene.input_with(mut s, .Key { key: .Enter }, screen, handle)
+            assert s.popup is .Closed && s.work is .Idle && s.storage == .Idle && s.project.name == "Project A"
+            assert (s.project.assets[0].name ?? "") == "Other shot"
+        }
+    }
+}
+
+test "asset rename double click then delete removes only the first word" {
+    let .Some(s) = rename_fixture() else { assert false; return }
+    let scene = ui.Scene.open<Action>(4096, 1400.0, 900.0)
+    scene.prefer(.Instant)
+    let sh = ui.FakeShell {}
+    act(mut s, .Prompt { task: .Rename, target: .Asset { index: 0, shared: false } })
+    let _ = scene.step_with(s, mut sh, ui.OutlineText {}, screen)
+    let .Some(r) = scene.rect_of(draft_id()) else { assert false; return }
+    for t in [100000000u64, 200000000u64] {
+        scene.input_with(mut s, .Tick { now_ns: t }, screen, handle)
+        click(mut scene, mut s, r.x+22.0, r.y+18.0)
+        provide { ui.WindowHost } { select_text(mut scene, mut s, 0) }
+        let _ = scene.step_with(s, mut sh, ui.OutlineText {}, screen)
+    }
+    assert scene.focused() == draft_id()
+    scene.input_with(mut s, .Key { key: .Char { ch: 99 }, mods: ui.Mods { cmd: true } }, screen, handle)
+    assert scene.clipboard == "Opening"
+    scene.input_with(mut s, .Key { key: .Backspace }, screen, handle)
+    assert s.draft == " take.png"
+}
+
+test "composer double click copies a word, triple click replaces the draft, and stale clicks cannot edit another field" {
+    let .Some(s) = example() else { assert false; return }
+    s.panel = .Chat
+    s.composer = loaded_skills([])
+    s.question.set("Café scene")
+    let scene = ui.Scene.open<Action>(4096, 1400.0, 900.0)
+    scene.prefer(.Instant)
+    let sh = ui.FakeShell {}
+    let _ = scene.step_with(s, mut sh, ui.OutlineText {}, screen)
+    let .Some(r) = scene.rect_of(question_id()) else { assert false; return }
+    for i in 1..4 {
+        scene.input_with(mut s, .Tick { now_ns: i*100000000 }, screen, handle)
+        click(mut scene, mut s, r.x+15.0, r.y+10.0)
+        provide { ui.WindowHost } { select_text(mut scene, mut s, 0) }
+        let _ = scene.step_with(s, mut sh, ui.OutlineText {}, screen)
+        if i > 1 {
+            scene.input_with(mut s, .Key { key: .Char { ch: 99 }, mods: ui.Mods { cmd: true } }, screen, handle)
+            assert scene.clipboard == (if i == 2 { "Café" } else { "Café scene" })
+        }
+    }
+    scene.input_with(mut s, .Commit { text: "New draft" }, screen, handle)
+    assert s.question.value == "New draft"
+    act(mut s, .SelectText { request: FieldSelection { id: draft_id(), range: .All } })
+    provide { ui.WindowHost } { select_text(mut scene, mut s, 0) }
+    scene.input_with(mut s, .Commit { text: "!" }, screen, handle)
+    assert s.question.value == "New draft!" && s.rev == 1 && s.chat is .Idle
+}

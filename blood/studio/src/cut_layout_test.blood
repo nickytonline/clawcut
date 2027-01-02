@@ -1,0 +1,204 @@
+namespace studio
+
+test "timeline join layout keeps the active row as the only tab stop in the list" {
+    let .Some(s) = many_cuts(15) else { assert false; return }
+    let scene = ui.Scene.open<Action>(4096, 1050.0, 700.0)
+    scene.prefer(.Instant)
+    let sh = ui.FakeShell {}
+    setup_click(mut scene, mut s, timeline_bar().child("review").child("hit"))
+    let rows = cut_queue_id().child("list")
+    let active = rows.child(boundaries(s)[2].key).child("hit")
+    setup_click(mut scene, mut s, active)
+    let _ = scene.step_with(s, mut sh, ui.OutlineText {}, screen)
+    assert current_join(s, boundaries(s)) == 2
+    assert scene.focused() == active
+    let go = cut_queue_id().child("heading").child("jump").child("Go").child("hit")
+    let restore = cut_actions().child("restore").child("hit")
+    let token = audition_id(s)
+    for i in 0..4 {
+        scene.input_with(mut s, .Key { key: .Tab, mods: ui.Mods { shift: i == 0 || i == 3 } }, screen, handle)
+        let _ = scene.step_with(s, mut sh, ui.OutlineText {}, screen)
+        let target = if i == 0 { go } else if i == 2 { restore } else { active }
+        assert scene.focused() == target && current_join(s, boundaries(s)) == 2
+        assert audition_id(s) == token && s.frame == 0 && s.past.is_empty()
+    }
+}
+
+test "timeline join layout keeps a whole row reachable with every notice and an invalid jump" {
+    let .Some(s) = many_cuts(15) else { assert false; return }
+    let sound = std.json.decode<clawcut.Clip>(r#"{"id":"sound","track":"clipAudio","asset":"a","frames":30,"fade":false}"#)?
+    s.project.assets.push(std.json.decode<clawcut.Source>(r#"{"id":"a","kind":"audio","frames":30,"audio":true}"#)?)
+    s.project.cut.clips.push(move sound)
+    let scene = ui.Scene.open<Action>(4096, 900.0, 642.0)
+    scene.prefer(.Instant)
+    let sh = ui.FakeShell {}
+    setup_click(mut scene, mut s, timeline_bar().child("review").child("hit"))
+    setup_click(mut scene, mut s, cut_actions().child("restore").child("hit"))
+    assert s.rev == 2 && independent(s)
+    s.joins.progress.save = .Failed
+    scene.invalidate()
+    setup_click(mut scene, mut s, cut_queue_id().child("heading").child("jump").child("Go").child("hit"))
+    let _ = scene.step_with(s, mut sh, ui.OutlineText {}, screen)
+    let .Some(list) = scene.rect_of(cut_queue_id().child("list")) else { assert false; return }
+    let .Some(done) = scene.rect_of(cut_actions().child("actions").child("done")) else { assert false; return }
+    let .Some(queue) = scene.rect_of(cut_queue_id()) else { assert false; return }
+    assert s.joins.jump == .Invalid && s.joins.progress.save == .Failed
+    assert list.h >= 56.0 && done.y+done.h <= queue.y+queue.h
+    setup_click(mut scene, mut s, cut_actions().child("restored").child("undo").child("hit"))
+    assert s.rev == 3 && s.past.is_empty() && boundaries(s).len() == 16
+}
+
+test "timeline join layout keeps the entire jump form out of review shortcuts" {
+    let .Some(s) = many_cuts(10) else { assert false; return }
+    let scene = ui.Scene.open<Action>(4096, 1050.0, 700.0)
+    scene.prefer(.Instant)
+    let sh = ui.FakeShell {}
+    setup_click(mut scene, mut s, timeline_bar().child("review").child("hit"))
+    let _ = scene.step_with(s, mut sh, ui.OutlineText {}, screen)
+    let jump = cut_queue_id().child("heading").child("jump")
+    let field = jump.child("number")
+    let go = jump.child("Go").child("hit")
+    scene.input_with(mut s, .Focus { id: field }, screen, handle)
+    scene.input_with(mut s, .Key { key: .Char { ch: 51 } }, screen, handle)
+    scene.input_with(mut s, .Key { key: .Tab }, screen, handle)
+    let _ = scene.step_with(s, mut sh, ui.OutlineText {}, screen)
+    assert scene.focused() == go && s.joins.number == "3"
+    // A printable shortcut can arrive as a host text scalar instead of a key.
+    for ch in [109i32, 77i32] {
+        let ev = ui.engine.HostEvent { kind: ui.engine.EV_TEXT, mods: 0, a: 0, b: ch, t_ns: 1_000_000 }
+        assert ui.engine.dispatch_host_event_with(ev, mut scene, mut s, screen, handle)
+        assert s.joins.progress.recent.is_empty() && s.playback == .Paused && scene.focused() == go
+    }
+    for key in [ui.KeyIn.Char { ch: 109 }, .Right, .Down, .End, .Home] {
+        scene.input_with(mut s, .Key { key }, screen, handle)
+        assert s.joins.progress.recent.is_empty() && s.playback == .Paused && current_join(s, boundaries(s)) == 0
+        assert scene.focused() == go && s.joins.number == "3"
+    }
+    scene.input_with(mut s, .Key { key: .Enter }, screen, handle)
+    assert s.joins.number.is_empty() && scene.focused() == cut_play()
+    assert current_join(s, boundaries(s)) == 2 && s.playback == .Playing && s.frame == 0
+}
+
+test "timeline join layout rejects invalid jumps and keeps an unsubmitted number through navigation" {
+    let .Some(s) = many_cuts(10) else { assert false; return }
+    let scene = ui.Scene.open<Action>(4096, 900.0, 642.0)
+    scene.prefer(.Instant)
+    let sh = ui.FakeShell {}
+    setup_click(mut scene, mut s, timeline_bar().child("review").child("hit"))
+    let heading = cut_queue_id().child("heading")
+    let field = heading.child("jump").child("number")
+    for value in ["", "0", "12", "abc"] {
+        act(mut s, .JoinNumber { value: value.clone() })
+        scene.invalidate()
+        setup_click(mut scene, mut s, heading.child("jump").child("Go").child("hit"))
+        let _ = scene.step_with(s, mut sh, ui.OutlineText {}, screen)
+        assert s.joins.number == value && scene.focused() == field
+        assert scene.a11y.speak(field).contains("1–11") && s.playback == .Paused
+        assert current_join(s, boundaries(s)) == 0 && s.frame == 0
+    }
+    act(mut s, .JoinNumber { value: "7" })
+    setup_click(mut scene, mut s, cut_viewer_id().child("navigate").child("Next").child("hit"))
+    assert s.joins.number == "7" && current_join(s, boundaries(s)) == 1
+    setup_click(mut scene, mut s, heading.child("jump").child("Go").child("hit"))
+    assert s.joins.number.is_empty() && current_join(s, boundaries(s)) == 6 && s.frame == 0
+    assert s.joins.progress.recent.is_empty() && s.rev == 1 && s.past.is_empty()
+}
+
+test "timeline join layout places the queue alongside the player and keeps small lists simple" {
+    let .Some(s) = trimmed_example() else { assert false; return }
+    let scene = ui.Scene.open<Action>(4096, 1400.0, 900.0)
+    scene.prefer(.Instant)
+    let sh = ui.FakeShell {}
+    setup_click(mut scene, mut s, timeline_bar().child("review").child("hit"))
+    let _ = scene.step_with(s, mut sh, ui.OutlineText {}, screen)
+    let .Some(paper) = scene.rect_of(cuts_paper()) else { assert false; return }
+    assert paper.w == 1160.0
+    let body = cuts_paper().child("body")
+    let .Some(queue) = scene.rect_of(body.child("queue")) else { assert false; return }
+    let .Some(viewer) = scene.rect_of(body.child("example")) else { assert false; return }
+    assert queue.w == 332.0 && viewer.w == 764.0 && viewer.x+viewer.w+18.0 == queue.x
+    assert scene.rect_of(body.child("queue").child("heading").child("jump")).is_none()
+    assert scene.focused() == cut_play() && s.playback == .Paused && s.frame == 0
+}
+
+test "timeline join layout supports keyboard access to the first available timeline action" {
+    let .Some(s) = trimmed_example() else { assert false; return }
+    let scene = ui.Scene.open<Action>(4096, 1050.0, 700.0)
+    scene.prefer(.Instant)
+    let sh = ui.FakeShell {}
+    setup_click(mut scene, mut s, timeline_bar().child("review").child("hit"))
+    let heading = cut_queue_id().child("heading")
+    let skip = heading.child("skip").child("hit")
+    let next = heading.child("count").child("Next unreviewed").child("hit")
+    let _ = scene.step_with(s, mut sh, ui.OutlineText {}, screen)
+    for automatic in [false, true] {
+        if automatic {
+            act(mut s, join_event(s, .PlayAll))
+            scene.invalidate()
+            let _ = scene.step_with(s, mut sh, ui.OutlineText {}, screen)
+        }
+        scene.input_with(mut s, .Focus { id: next }, screen, handle)
+        scene.input_with(mut s, .Key { key: .Tab }, screen, handle)
+        let _ = scene.step_with(s, mut sh, ui.OutlineText {}, screen)
+        assert scene.focused() == skip && s.joins.skip == .Visible
+        assert scene.a11y.speak(skip).contains("Skip to timeline actions")
+        scene.input_with(mut s, .Key { key: .Enter }, screen, handle)
+        let _ = scene.step_with(s, mut sh, ui.OutlineText {}, screen)
+        let expected = if automatic { cut_actions().child("actions").child("timeline") } else { cut_actions().child("restore") }
+        assert scene.focused() == expected.child("hit") && s.joins.skip == .Hidden
+        assert s.popup is .Tool { tool: .Cuts } && s.rev == 1 && s.past.is_empty()
+    }
+}
+
+test "timeline join layout keeps unavailable navigation focusable and inert at both boundaries" {
+    let .Some(s) = trimmed_example() else { assert false; return }
+    let scene = ui.Scene.open<Action>(4096, 900.0, 642.0)
+    scene.prefer(.Instant)
+    let sh = ui.FakeShell {}
+    setup_click(mut scene, mut s, timeline_bar().child("review").child("hit"))
+    let row = cut_viewer_id().child("navigate")
+    for last in [false, true] {
+        if last { setup_click(mut scene, mut s, row.child("Next").child("hit")) }
+        let before = audition_id(s)
+        let key = if last { "Next" } else { "Previous" }
+        let id = row.child(key).child("hit")
+        let _ = scene.step_with(s, mut sh, ui.OutlineText {}, screen)
+        assert scene.a11y.speak(id).contains("Unavailable")
+        scene.input_with(mut s, .Focus { id }, screen, handle)
+        for key in [ui.KeyIn.Enter, .Space] {
+            scene.input_with(mut s, .Key { key }, screen, handle)
+            assert scene.focused() == id && audition_id(s) == before
+        }
+        setup_click(mut scene, mut s, id)
+        assert audition_id(s) == before && s.rev == 1 && s.frame == 0
+    }
+}
+
+test "timeline join layout fits the queue, comparison and transport across window sizes" {
+    for width in [900.0f32, 1050.0, 1400.0, 1920.0] {
+        let .Some(s) = many_cuts(10) else { assert false; return }
+        s.project.assets[0].name = .Some("This is a very long name for a recording of the screen that must not hide the other controls or wrap onto another line")
+        let scene = ui.Scene.open<Action>(4096, width, 642.0)
+        scene.prefer(.Instant)
+        let sh = ui.FakeShell {}
+        setup_click(mut scene, mut s, timeline_bar().child("review").child("hit"))
+        let _ = scene.step_with(s, mut sh, ui.OutlineText {}, screen)
+        let viewer = cut_viewer_id()
+        let queue = cut_queue_id()
+        let .Some(edge) = scene.rect_of(queue) else { assert false; return }
+        let .Some(screen_box) = scene.rect_of(viewer.child("preview").child("stage")) else { assert false; return }
+        let .Some(canvas) = scene.rect_of(viewer.child("preview").child("stage").child("center").child("canvas")) else { assert false; return }
+        assert (canvas.w*9.0/16.0-canvas.h).abs() < 1.0
+        assert (canvas.y*2.0+canvas.h-screen_box.y*2.0-screen_box.h).abs() < 1.0
+        for id in [viewer.child("sequence").child("Play all from start"), viewer.child("controls").child("duration"),
+            viewer.child("navigate").child("Next"), viewer.child("status")] {
+            let .Some(r) = scene.rect_of(id) else { assert false; return }
+            assert r.x+r.w < edge.x && r.y+r.h <= edge.y+edge.h+0.5 && r.h >= 10.0
+        }
+        for id in [queue.child("heading").child("jump").child("Go"), queue.child("heading").child("order").child("longest"),
+            cut_actions().child("actions").child("done"), cut_actions().child("restore"), queue.child("list")] {
+            let .Some(r) = scene.rect_of(id) else { assert false; return }
+            assert r.x+r.w <= edge.x+edge.w && r.y+r.h <= edge.y+edge.h && r.h >= 18.0
+        }
+    }
+}

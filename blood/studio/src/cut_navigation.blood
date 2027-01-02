@@ -1,0 +1,211 @@
+namespace studio
+
+priv fn cuts_paper() -> ui.Id { ui.Id.root().child("workspace").child("tool").child("paper") }
+
+priv fn cut_viewer_id() -> ui.Id { cuts_paper().child("body").child("example") }
+priv fn cut_queue_id() -> ui.Id { cuts_paper().child("body").child("queue") }
+priv fn cut_actions() -> ui.Id { cut_queue_id().child("footer") }
+
+priv fn cut_play() -> ui.Id {
+    cut_viewer_id().child("controls").child("listen").child("Play across").child("hit")
+}
+
+priv fn ignore_repeated_mark(mut v: ui.View<Action>) {
+    v.on_input_masked(ui.InputMask.of(.Key)) { move e =>
+        if e.kind is .Key { key: .Char { ch }, repeat: true } && (ch == 109 || ch == 77) { .Take }
+        else { .Pass }
+    }
+}
+
+// Scope shortcuts to the dialog. The jump field keeps its editing keys.
+// Bind actions to the displayed cut so a late key cannot mark another one.
+priv fn join_shortcuts(mut v: ui.View<Action>, s: Editor, b: Boundary, i: u64, count: u64, pending: bool) {
+    for key in [ui.KeyIn.Left, ui.KeyIn.Up, ui.KeyIn.Right, ui.KeyIn.Down, ui.KeyIn.Home, ui.KeyIn.End] {
+        let index = match key {
+            .Home => 0u64,
+            .End => count-1,
+            .Left | .Up => if i > 0 { i-1 } else { continue },
+            _ => if i+1 < count { i+1 } else { continue },
+        }
+        for shift in [false, true] {
+            v.key(key, ui.Mods { shift }, .JoinReview { revision: s.rev, key: b.key.clone(), event: .Go { index } })
+        }
+    }
+    if pending || !b.reviewed {
+        let event = if pending { JoinAction.MarkNext } else { JoinAction.Mark }
+        for shift in [false, true] {
+            for ch in [109u32, 77u32] {
+                v.key(.Char { ch }, ui.Mods { shift }, .JoinReview { revision: s.rev, key: b.key.clone(), event })
+            }
+        }
+    }
+}
+
+// Submitting an invalid number returns focus to the field. Editing the
+// number clears the error. Only a successful jump or a new review resets it.
+@derive(Copy, Eq)
+pub enum JumpFeedback { Editing, Invalid }
+
+priv fn jump_keys(mut v: ui.View<Action>) {
+    v.on_key(.Tab, ui.Mods {}, .JoinFocus { target: .Row })
+    v.on_input_masked(ui.InputMask.of(.Key).with(.Text)) { move e =>
+        if e.kind is .Text { text } && (text == "m" || text == "M") { return .Take }
+        if e.kind is .Key { key, .. } && key is .Left | .Right | .Up | .Down | .Home | .End |
+            .Char { ch: 109 } | .Char { ch: 77 } { return .Take }
+        .Pass
+    }
+}
+
+priv fn jump_to_cut(mut v: ui.View<Action>, s: Editor, b: Boundary, count: u64) {
+    v.row("jump", ui.Box { h: fixed(38.0), gap: 8.0, align: .Center }) { mut v =>
+        label(mut v, s, "Jump to cut", 12.0)
+        let spec = ui.FieldSpec { w: .Fill, h: fixed(30.0), font: .Some(face(13.0, 0)),
+            style: v.style(ui.Style { bg: ink(s, WHITE), color: ink(s, TEXT), border: ink(s, OUTLINE), border_w: 1.0, radius: 5.0 }) }
+        v.field("number", "1–$count", s.joins.number, spec) { move value => Action.JoinNumber { value: move value } }
+        selectable_text(mut v)
+        v.describe_label("Jump to cut, 1–$count")
+        v.on_key(.Enter, ui.Mods {}, for_join(s, b, .Jump))
+        for arrow in [ui.KeyIn.Up, ui.KeyIn.Down] {
+            v.on_key(arrow, ui.Mods {}, for_join(s, b, .AdjustNumber { up: arrow is .Up }))
+        }
+        button(mut v, s, "Go", "Go", "", for_join(s, b, .Jump), 42.0, 30.0, "Go", CONTROL, OUTLINE)
+    }
+    if s.joins.jump == .Invalid {
+        cut_message(mut v, s, "Enter a cut number from 1 to $count.")
+        v.describe_live_polite()
+    }
+}
+
+// Keep the shortcut in the tab order. Focus replaces the explanatory
+// text with a visible button; leaving it restores the explanation.
+@derive(Copy, Eq)
+pub enum JoinSkip { Hidden, Visible }
+
+priv fn cut_skip(mut v: ui.View<Action>, s: Editor, short: bool) {
+    v.stack("skip", ui.Box { h: fixed(36.0) }) { mut v =>
+        let title = "Skip to timeline actions"
+        if s.joins.skip == .Visible {
+            v.row("label", ui.Box { h: .Fill, align: .Center, justify: .Center, style: paint(mut v, s, WHITE, 5.0, OUTLINE) }) { mut v =>
+                label(mut v, s, title, 12.0, 2)
+            }
+        } else {
+            cut_message(mut v, s, "These cuts are already in your video. Reviewing is optional.")
+        }
+        hit(mut v, title, .JoinFocus { target: .Actions })
+        if short { v.on_key(.Tab, ui.Mods {}, .JoinFocus { target: .Row }) }
+        v.on_input_masked(ui.InputMask.focus_change().with(.Key)) { move e =>
+            if e.kind is .Focus { return .Send(.JoinFocus { target: .Skip { state: .Visible } }) }
+            if e.kind is .Blur { return .Send(.JoinFocus { target: .Skip { state: .Hidden } }) }
+            if e.kind is .Key { key: .Char { ch }, repeat: true } && (ch == 109 || ch == 77) { return .Take }
+            .Pass
+        }
+    }
+}
+
+// A single scrollable list keeps all source edges reachable and their
+// identities stable through changes to the display order and marks.
+priv fn join_list(mut v: ui.View<Action>, s: Editor, joins: Vec<Boundary>, current: u64, width: f32) {
+    v.scroll("list", ui.Box { h: .Fill }) { mut v =>
+        v.describe_pane_title("Splits and trims")
+        for j in 0..joins.len() {
+            let item = joins[j]
+            let mark = if item.reviewed { " · Reviewed" } else { "" }
+            let gap = if item.skipped > 0 { "${cut_seconds(item.skipped)} skipped" } else { "" }
+            let kind = cut_kind(item)
+            let text = "Play cut ${j+1}. ${timecode(item.at)} $kind$mark $gap"
+            let active = j == current
+            let id = v.scope_id().child(item.key).child("hit")
+            let style = v.style(ui.Style { bg: ink(s, if active { SELECTED } else { WHITE }), focus_for: id })
+            v.stack(item.key, ui.Box { w: fixed(width-10.0), h: fixed(55.0), style }) { mut v =>
+                v.row("face", ui.Box { h: .Fill, gap: 6.0, align: .Center, pad: ui.Insets { right: 8.0 } }) { mut v =>
+                    v.rect("edge", ui.Box { w: fixed(3.0), h: .Fill, style: paint(mut v, s, if active { ACTIVE } else { TRANSPARENT }) })
+                    v.text_box("index", "${j+1}", fixed(26.0), .Hug, v.style(ui.Style { font: face(12.0, 1), color: ink(s, TEXT) }))
+                    v.col("details", ui.Box { w: .Fill, gap: 3.0 }) { mut v =>
+                        label(mut v, s, timecode(item.at), 12.0, 4)
+                        label(mut v, s, kind, 11.0, 1, DIM)
+                    }
+                    v.col("duration", ui.Box { gap: 3.0, align: .End }) { mut v =>
+                        if !gap.is_empty() { label(mut v, s, gap, 10.0, 4) }
+                        if item.reviewed { label(mut v, s, "Reviewed", 11.0, 1, DIM) }
+                    }
+                    icon(mut v, s, if item.reviewed { "CircleCheck" } else { "Play" }, 13.0)
+                }
+                hit(mut v, text, for_join(s, joins[current], .Go { index: j }))
+                v.describe_radio(active)
+                // Enter the list from either neighbor at the current row.
+                // Redirecting focus on pointer down steals it from the clicked row.
+                ignore_repeated_mark(mut v)
+                v.on_key(.Tab, ui.Mods {}, .JoinFocus { target: .Actions })
+                v.on_key(.Tab, ui.Mods { shift: true }, .JoinFocus { target: .BeforeList })
+            }
+            line(mut v, s, "edge-$j")
+        }
+    }
+}
+
+@derive(Copy)
+pub enum JoinFocus { Row, Play, Done, Actions, BeforeList, BeforeTimeline, Skip { state: JoinSkip } }
+
+priv fn inline_undo(s: Editor) -> bool {
+    s.storage == .Idle && s.joins.restoration is .Restored { revision, .. } && revision == s.rev
+}
+
+priv fn join_back_key(mut v: ui.View<Action>, s: Editor, msg: Action) {
+    if msg is .JoinReview { event: .Timeline, .. } {
+        v.on_key(.Tab, ui.Mods { shift: true }, .JoinFocus { target: .BeforeTimeline })
+    } else if (msg is .JoinReview { event: .Restore, .. } && !inline_undo(s)) ||
+        (msg is .UndoRestore { .. } && s.joins.current.is_some()) {
+        v.on_key(.Tab, ui.Mods { shift: true }, .JoinFocus { target: .Row })
+    }
+}
+
+priv fn join_focus(s: Editor, target: JoinFocus, mut cmds: ui.Cmds<Action>) {
+    if !(s.popup is .Tool { tool: .Cuts }) { return }
+    match target {
+        .Row => if s.joins.current is .Some(key) { cmds.focus(cut_queue_id().child("list").child(key).child("hit")) },
+        .Play => cmds.focus(cut_play()),
+        .Done => cmds.focus(cuts_paper().child("done").child("hit")),
+        .Actions | .BeforeTimeline => {
+            let joins = boundaries(s)
+            if joins.is_empty() { return }
+            let b = joins[current_join(s, joins)]
+            let actions = cut_actions()
+            let restore = s.storage == .Idle && stable_join(s) && b.skipped > 0 && !b.blocked
+            if restore && (target is .BeforeTimeline || !inline_undo(s)) {
+                cmds.focus(actions.child("restore").child("hit"))
+            } else if inline_undo(s) {
+                cmds.focus(actions.child("restored").child("undo").child("hit"))
+            } else if target is .BeforeTimeline {
+                cmds.focus(cut_queue_id().child("list").child(b.key).child("hit"))
+            } else { cmds.focus(actions.child("actions").child("timeline").child("hit")) }
+        }
+        .BeforeList => {
+            let heading = cut_queue_id().child("heading")
+            if boundaries(s).len() > 10 { cmds.focus(heading.child("jump").child("Go").child("hit")) }
+            else { cmds.focus(heading.child("skip").child("hit")) }
+        }
+        .Skip { .. } => {},
+    }
+}
+
+priv fn reveal_join(mut scene: ui.Scene<Action>, mut s: Editor) -> bool {
+    let .Some(key) = s.joins.reveal else { return false }
+    if !(s.popup is .Tool { tool: .Cuts }) { s.joins.reveal = .None; return false }
+    let list = cut_queue_id().child("list")
+    let .Some(view) = scene.rect_of(list) else { return false }
+    let id = list.child(key).child("hit")
+    let .Some(row) = scene.rect_of(id) else { return false }
+    let delta = if row.y < view.y { row.y-view.y } else { std.num.max(0.0, row.y+row.h-view.y-view.h) }
+    if delta.abs() > 0.5 && scene.scroll_range_of(list) is .Some(range) &&
+        scene.eph.scroll_by(list, delta, range.most, scene.now_ns) { return true }
+    s.joins.reveal = .None
+    let focus = scene.focused()
+    if focus == id { return false }
+    for item in boundaries(s) {
+        if focus == list.child(item.key).child("hit") {
+            ui.dispatch_with(mut scene, mut s, .JoinFocus { target: .Row }, screen, handle)
+            return true
+        }
+    }
+    false
+}

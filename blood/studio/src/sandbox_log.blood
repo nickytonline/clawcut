@@ -1,0 +1,156 @@
+namespace studio
+
+// Follow only the sandbox named by this project's verified Gateway. Closing,
+// replacing or retiring the host also retires the log reader. A failed tail
+// stays stopped until the next Gateway; it never restarts a model request.
+@derive(Eq)
+pub enum LogSource { Offline, Connecting, Live { sandbox: str }, Ended }
+priv enum LogReader {
+    Idle
+    Following { name: str, child: std.sys.IoChild, partial: std.bytes.Bytes, next: u64 }
+    Ended { name: str }
+}
+
+priv fn reader_status(reader: LogReader) -> LogSource {
+    match reader {
+        .Idle => .Offline,
+        .Following { name, .. } => .Live { sandbox: name.clone() },
+        .Ended { .. } => .Ended,
+    }
+}
+
+priv fn stop_reader(move reader: LogReader) needs { std.sys.Process } {
+    if move reader is .Following { child, .. } { child.abort() }
+}
+
+priv fn policy_denial(raw: str) -> bool {
+    raw.contains("] DENIED ") && intent(raw,
+        r#"^\[[0-9]{10}\.[0-9]+\] \[sandbox\] \[OCSF *\] \[ocsf\] (NET|HTTP|DNS|FS):[A-Z_]+ \[[A-Z]+\] DENIED .+$"#)
+}
+
+priv fn sandbox_line(mut log: Diagnostics, raw: str, request: Option<u64> = .None, complete: bool = true) {
+    if raw.is_empty() { return }
+    let denied = complete && policy_denial(raw)
+    // A background denial alone cannot be attributed to a particular turn.
+    if denied {
+        let linked = request
+        if request.is_none() && log.isolation is .Waiting { .. } {
+            isolation_decision(mut log, raw)
+            if log.isolation is .Confirmed { request:owner } { linked = owner }
+        }
+        let prompt = ""
+        if linked.is_some() {
+            for row in log.entries {
+                if row.entry.request == linked && row.entry.event == "request.started" { prompt = row.detail.clone(); break }
+            }
+        }
+        record_event(mut log,.Denied,linked,.None,prompt)
+    }
+    let line = prefix_chars(raw,8192)
+    if line.len() < raw.len() { line.push("… [truncated]") }
+    if log.sandbox.len() == 200 { let _ = log.sandbox.remove(0) ?? return }
+    log.serial += 1
+    log.lines.push(line.clone())
+    log.sandbox.push(SandboxLine { id:log.serial, line, denied })
+}
+
+// Keep partial UTF-8 bytes between reads. Never parse a suffix of a malformed
+// or oversized line as an independent policy decision.
+priv fn drain_lines(mut log: Diagnostics, mut buffer: std.bytes.Bytes, eof: bool) -> bool {
+    let start = 0u64
+    for i in 0..buffer.len() {
+        if buffer.view_of()[i] != 10 { continue }
+        if i-start > 65536 { return false }
+        let row = std.bytes.Bytes.new()
+        row.push_bytes(buffer.view_range(start,i))
+        sandbox_line(mut log,(row.into_str() ?? "[invalid UTF-8]").trim())
+        start = i+1
+    }
+    if start > 0 {
+        let rest = std.bytes.Bytes.new()
+        rest.push_bytes(buffer.view_range(start,buffer.len()))
+        buffer = move rest
+    }
+    if buffer.len() > 65536 { return false }
+    if eof && buffer.len() > 0 {
+        // A stopped reader can leave the final record incomplete, even
+        // after a plausible reason. It belongs only in the raw view.
+        sandbox_line(mut log,(buffer.to_str() ?? "[invalid UTF-8]").trim(),.None,false)
+    }
+    true
+}
+
+priv fn tail_logs(mut log: Diagnostics, root: str, name: str, move reader: LogReader, now: u64) -> LogReader
+    needs { std.sys.Fs, std.sys.Env, std.sys.Process } {
+    if name.is_empty() { stop_reader(move reader); return .Idle }
+    if reader is .Ended { name: previous } && name == previous { return move reader }
+    if reader is .Following { name: previous, next, .. } && name == previous && now < next { return move reader }
+    if move reader is .Following { name: previous, child, partial, .. } {
+        if previous == name {
+            let n = child.read_stdout_within(mut partial,0) catch {
+                std.sys.IoError { kind, .. } => {
+                    if kind == .TimedOut {
+                        return .Following { name:previous, child:move child, partial:move partial, next:now+100 }
+                    }
+                    child.abort()
+                    return .Ended { name:previous }
+                }
+            }
+            if drain_lines(mut log,mut partial,n == 0) && n > 0 {
+                return .Following { name:previous, child:move child, partial:move partial, next:now+40 }
+            }
+            child.abort()
+            return .Ended { name:previous }
+        }
+        child.abort()
+    }
+    if !intent(name,"^clawcut-[a-f0-9]{11}$") { return .Ended { name:name.clone() } }
+    let os = resolve_shell(root) ?? return .Ended { name:name.clone() }
+    let cmd = shell_command(os,["logs",name.clone(),"--source","sandbox","--tail"],86400000)
+    let child = std.sys.spawn_io(cmd,std.sys.SpawnOptions { stdin:.Null, stdout:.Capture, stderr:.Null,
+        own_group:true, reset_sigpipe:true }) ?? return .Ended { name:name.clone() }
+    .Following { name:name.clone(), child:move child, partial:std.bytes.Bytes.new(), next:now }
+}
+
+priv fn flush_sandbox(mut log: Diagnostics, mut archive: LogArchive, home: str) needs { std.sys.Fs, std.sys.Random } {
+    let body = ""
+    let rows = std.mem.take(mut log.lines)
+    for row in rows {
+        if body.len()+row.len()+1 > 65536 && !body.is_empty() {
+            if !store_log(mut archive,home,log_time(log),body,true) { log.raw_failed = true }
+            body = ""
+        }
+        body.push(row)
+        body.push("\n")
+    }
+    if !body.is_empty() && !store_log(mut archive,home,log_time(log),body,true) { log.raw_failed = true }
+}
+
+// Retention applies only to native segments with the generated basename
+// and a sufficiently old modification time. Never follow links or recurse.
+priv fn expire_archives(home: str, days: str, now: u64) -> bool needs { std.sys.Fs } {
+    if days.is_empty() || !intent(days,"^[1-9][0-9]{0,3}$") { return true }
+    let span = (std.num.parse_u64(days) ?? return true)*86400000
+    if now <= span { return true }
+    let dir = native_path(home,"logs")
+    if !(std.sys.Fs.exists(dir) ?? return false) { return true }
+    if (std.sys.Fs.lstat(dir) ?? return false).kind != .Dir { return false }
+    let ok = true
+    for item in std.sys.Fs.list(dir) ?? return false {
+        let name = item.name
+        let raw = name.starts_with("blood-openshell-")
+        if !name.starts_with("blood-") || !name.ends_with(if raw { ".log" } else { ".jsonl" }) ||
+            !intent(name,"^[a-z0-9.-]+$") { continue }
+        let start = if raw { 16u64 } else { 6u64 }
+        let end = name.len()-(if raw { 4u64 } else { 6u64 })
+        if end <= start+37 || name.byte(end-37) != 45 { continue }
+        let key = name[end-36..end].clone()
+        if (std.Uuid.parse(key) ?? continue).text() != key ||
+            !intent(name[start..end-37].clone(),"^[0-9]{1,20}$") { continue }
+        let path = native_path(dir,name)
+        let st = std.sys.Fs.lstat(path) ?? continue
+        if st.kind != .File || st.modified.ns <= 0 || st.modified.ns.to_u64()/1000000 >= now-span { continue }
+        if (try std.sys.Fs.remove(path)).is_err() { ok = false }
+    }
+    ok
+}

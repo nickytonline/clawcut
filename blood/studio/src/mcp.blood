@@ -42,11 +42,10 @@ pub fn state(s: Editor) -> str {
         ReviewScope { kind: "selection", clipIds: .Some(s.selection.clone()) }
     }
     let data = clawcut.snapshot(s.project.cut, visible_assets(s))
-    let source = if data.captionSources.markers && !data.captionSources.audio { "markers" } else { "audio" }
-    let options = json("{\"resolution\":\"${s.resolution}\",\"fps\":60,\"formats\":[],\"source\":\"$source\",\"rememberResolution\":false}")
+    let options = export_defaults(s, data.captionSources)
     std.json.encode(Snapshot { revision: s.version.clone(), playhead: s.frame, pendingReview: !(s.review is .Idle),
-        name: s.project.name.clone(), direct: s.direct, unsaved: s.saved != s.rev, theme: s.theme.clone(),
-        renderLimit: failure_info(s), cutReview: current_batch(s), transcript: s.speech.clone(), assetTarget: target(s.resolution, 60, data.portrait, false), exportDefaults: move options,
+        name: s.project.name.clone(), direct: direct(s), unsaved: s.saved != s.rev, theme: s.theme.clone(),
+        renderLimit: failure_info(s), cutReview: current_batch(s), transcript: s.speech.clone(), assetTarget: export_target(s), exportDefaults: move options,
         cardDefaults: s.project.defaults.clone(), selected, reviewScope: scope,
         playing: s.playback == .Playing, data: move data })
 }
@@ -108,24 +107,20 @@ priv fn command(mut s: Editor, raw: std.json.Value, args: Params) -> Reply {
             if action == "undo" { act(mut s, .Undo) } else { act(mut s, .Redo) }
             if s.rev == before { return result("No more history", true) }
         },
-        "history" | "clip" | "shortcuts" => {
-            s.full = false
-            let panel = match action { "history" => Panel.History, "clip" => Panel.Clip, _ => Panel.Shortcuts }
-            act(mut s, .Panel { panel })
-        },
-        "projectSettings" | "agentSettings" | "transcript" | "timelineCuts" => {
-            let panel = match action {
-                "transcript" => Panel.Speech, "timelineCuts" => Panel.Cuts,
-                "agentSettings" => Panel.Settings, _ => Panel.Connection,
+        "history" | "clip" | "shortcuts" | "projectSettings" | "transcript" | "timelineCuts" | "card" | "note" => {
+            let tool = match action {
+                "history" => EditorTool.History, "clip" => EditorTool.Clip, "shortcuts" => EditorTool.Shortcuts,
+                "transcript" => EditorTool.Speech, "timelineCuts" => EditorTool.Cuts,
+                "card" => EditorTool.Card, "note" => EditorTool.Note, _ => EditorTool.Preferences,
             }
-            s.full = false
-            act(mut s, .Panel { panel })
+            act(mut s, .Tool { tool })
+            if !(s.popup is .Tool { .. }) { return result("Finish the current editor action first.", true) }
         },
+        "agentSettings" => act(mut s, .Setup { event: .Agent }),
         "beat" => act(mut s, .Edit { op: "beat" }),
         "save" => act(mut s, .Save),
         "import" => act(mut s, .Import),
         "export" => act(mut s, .Export),
-        "card" | "note" => act(mut s, .Describe { title: action == "card" }),
         "notes" => {
             s.full = false
             s.left = true
@@ -137,27 +132,27 @@ priv fn command(mut s: Editor, raw: std.json.Value, args: Params) -> Reply {
     result(r#"{"status":"dispatched"}"#)
 }
 
-priv fn execute(mut s: Editor, call: Call) -> Reply {
+priv fn execute(mut s: Editor, call: Call, job_turn: Option<JobTurn> = .None) -> Reply {
     let .Some(raw) = call.arguments else { return result("Missing arguments", true) }
     let args = std.json.decode<Params>(raw.encode()) ?? return result("Invalid arguments", true)
     if (args.revision ?? "") != s.version { return result("Stale revision. Read the current editor state and retry.", true) }
     if call.name == "set_theme" {
-        s.theme = value(raw, "theme")
-        s.status = "Appearance   /   ${s.theme}"
+        act(mut s, .Appearance { theme: value(raw, "theme") })
         return result(r#"{"status":"applied"}"#)
     }
-    if call.name == "install_preview" { return queue_job(mut s, call) }
-    if !domain(call.name).is_empty() { return queue_job(mut s, call) }
-    if file_tool(call.name) { return queue_job(mut s, call) }
+    if call.name == "install_preview" || !domain(call.name).is_empty() { return queue_job(mut s, call, job_turn) }
+    if file_tool(call.name) { return queue_job(mut s, call, job_turn) }
     if call.name == "request_action" { return command(mut s, raw, args) }
     result("Unknown editor command", true)
 }
 
-priv fn review_command(mut s: Editor, call: Call, steps: Vec<str>) -> Reply {
+priv fn review_command(mut s: Editor, call: Call, steps: Vec<str>, turn: Option<u64> = .None) -> Reply {
     s.playback = .Paused
-    s.review = .Pending { origin: "MCP", revision: s.rev, cut: s.project.cut.clone(),
-        steps: steps.clone(), command: .Some(call.clone()), batch: .None }
-    s.activity = "Awaiting review   /   r${s.rev}"
+    let origin = if turn.is_none() { "MCP" } else if call.name == "extract_audio" { "Local audio" }
+        else if call.name == "install_preview" || creative(call.name) { "OpenClaw" } else { "OpenShell download" }
+    s.review = .Pending { turn, origin, revision: s.rev, cut: s.project.cut.clone(),
+        steps: steps.clone(), command: .Some(call.clone()), preview: .None, batch: .None }
+    if turn.is_none() { s.activity = "Awaiting review   /   r${s.rev}" }
     result(r#"{"status":"pending_review"}"#)
 }
 
@@ -177,12 +172,12 @@ priv fn card_warning(s: Editor, args: Params) -> bool {
 
 priv fn perform(mut s: Editor, call: Call) -> Reply {
     let name = call.name
+    if name == "preview_animation" { return result("Unknown editor tool", true) }
     if name == "get_editor_state" {
         s.activity = "Read timeline   /   r${s.rev}"
         return result(state(s))
     }
     if name == "list_skills" && s.work is .Idle {
-        if !s.services { return result("[]") }
         return queue_job(mut s, call)
     }
     let .Some(raw) = call.arguments else { return result("Missing arguments", true) }
@@ -197,7 +192,7 @@ priv fn perform(mut s: Editor, call: Call) -> Reply {
     if creative(name) { return preview_request(mut s, call, raw) }
     if !domain(name).is_empty() { return prepare_service(mut s, call, raw) }
     if name == "set_theme" {
-        if !s.direct { return review_command(mut s, call, ["Set appearance to ${value(raw, "theme")}"]) }
+        if !direct(s) { return review_command(mut s, call, ["Set appearance to ${value(raw, "theme")}"]) }
         return execute(mut s, call)
     }
     if file_tool(name) { return prepare_job(mut s, call, raw) }
@@ -207,7 +202,7 @@ priv fn perform(mut s: Editor, call: Call) -> Reply {
         if card_warning(s, args) {
             return result(r#"{"status":"pending_review","warning":"Title card durations will change. Later clips shift with their linked audio. Voice, music, unlinked audio and markers stay in place and may go out of sync."}"#)
         }
-        if s.direct && name != "propose_sequence" {
+        if direct(s) && name != "propose_sequence" {
             decide(mut s, true)
             return result(r#"{"status":"applied"}"#)
         }
@@ -227,8 +222,9 @@ priv fn perform(mut s: Editor, call: Call) -> Reply {
             if clawcut.clip_index(s.project.cut.clips, args.clipId ?? "") == s.project.cut.clips.len() { return result("Unknown clip", true) }
         }
         if !shape(raw, keys, []) || !conforms(raw, json(specification(name))) { return result("Invalid editor action", true) }
-        if !s.direct {
+        if !direct(s) {
             let detail = if action == "seek" { " to frame ${args.frame ?? 0}" } else { args.clipId ?? "" }
+            s.status = "Review MCP request"
             return review_command(mut s, call, ["Run $action $detail"])
         }
         return execute(mut s, call)
@@ -238,7 +234,7 @@ priv fn perform(mut s: Editor, call: Call) -> Reply {
 
 pub fn poll(mut s: Editor, mut doc: Document, dir: str) needs { std.sys.Fs, std.sys.Random, std.sys.Clock } {
     work_io(mut s, mut doc, dir, "")
-    if s.work is .Switching { return }
+    if s.work is .Switching { .. } { return }
     let entries = std.sys.Fs.list(dir) ?? return
     for entry in entries {
         let file = entry.name
@@ -395,7 +391,7 @@ test "the review dialog handles Escape and routes real clicks to decline and app
 
 test "editor commands share selection, transport and panel actions without permission to confirm or write files" {
     let .Some(s) = example() else { assert false; return }
-    s.direct = true
+    s.access = .Session
     for args in [r#"{"revision":1,"action":"approve"}"#,r#"{"revision":1,"action":"delete"}"#,
         r#"{"revision":1,"action":"seek","frame":120}"#,r#"{"revision":1,"action":"home","frame":0}"#,
         r#"{"revision":1,"action":"select","clipId":"missing"}"#] {
@@ -418,12 +414,12 @@ test "reviewed commands cannot grant themselves direct access or run after a pro
     let .Some(s) = example() else { assert false; return }
     let args = r#"{"revision":1,"action":"seek","frame":34}"#
     assert submit_tool(mut s, "request_action", args).text.contains("pending_review")
-    assert s.frame == 0 && !s.direct
+    assert s.frame == 0 && !direct(s)
     act(mut s, .Decide { approve: false })
     assert s.frame == 0
     assert !submit_tool(mut s, "request_action", args).error
     act(mut s, .Decide { approve: true })
-    assert s.frame == 34 && !s.direct
+    assert s.frame == 34 && !direct(s)
     assert !submit_tool(mut s, "request_action", r#"{"revision":1,"action":"home"}"#).error
     s.rev += 1
     act(mut s, .Decide { approve: true })
@@ -432,7 +428,7 @@ test "reviewed commands cannot grant themselves direct access or run after a pro
 
 test "direct edits that trim cards still require review" {
     let .Some(s) = example() else { assert false; return }
-    s.direct = true
+    s.access = .Session
     let edit = r#"{"revision":1,"edits":[{"op":"card","text":"Title","position":"start","frames":60}]}"#
     assert submit_tool(mut s, "propose_edits", edit).text.contains("applied")
     let id = s.project.cut.clips[0].id.clone()

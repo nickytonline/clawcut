@@ -2,16 +2,108 @@ namespace studio
 
 // The host owns OpenShell and model access. Only the Blood window can
 // submit a question, review edits or commit a proposed cut.
-@derive(Copy)
 pub enum Chat {
+    Web { turn: WebTurn }
     Idle
-    Queued { id: u64, revision: i64 }
+    Queued { id: u64, revision: i64, stamp: str, names: Option<NameApproval>, memory: Option<ChatContext>, reference: Option<str>, frame: i64, selected: Option<str>, batch: Vec<str> }
+    // Only a validated local report can advance a visual request to Waiting
+    // on the Gateway. The snapshot and selection stay frozen across both jobs.
+    Inspecting { id: u64, revision: i64, since: u64, request: str }
     Waiting { id: u64, revision: i64, since: u64 }
-    Cancelling { id: u64 }
+    Cancelling { id: u64, local: bool }
+}
+
+priv enum AgentPhase { Starting, Ready { sandbox: str }, Retiring { since: u64 } }
+priv enum AgentRuntime {
+    Disabled
+    Running { child: std.sys.IoChild, phase: AgentPhase, model: str }
+    Unavailable
+}
+
+// Only the window owns this bounded transcript. Never serialize it into a
+// project or MCP snapshot. Model requests get a bounded description only.
+priv const MAX_TURNS: u64 = 20
+priv const MAX_PREVIOUS_CHATS: u64 = 5
+
+pub enum AnswerKind { Discussion, Operation }
+
+pub enum TurnResult {
+    Answer { text: str, kind: AnswerKind }
+    Failed { reason: str }
+}
+
+// Freeze attribution with the submitted text. Neither a new draft nor
+// the currently configured model determines where an earlier turn ran.
+pub enum TurnSource {
+    Drafting { name: str, prompt: DraftPrompt }
+    Web
+    WebChoice { name: str, question: str }
+    WebAnswer { name: str, prompt: WebPrompt }
+    Inspection
+    Visual { name: str, clip: str }
+    Animation { name: str, brief: AnimationBrief, revision: i64 }
+    Scenes { name: str, request: SceneRequest, revision: i64 }
+    Credit
+    Transcript { recipient: Provider, version: str }
+    Model { name: str }
+    Skill
+    Audio { ids: Vec<str> }
+    Insert { reference: Option<str> }
+    Trim
+    Opening { expected: str }
+    Correct { prior: TrimMemory }
+    Pauses
+}
+
+pub struct ChatTurn {
+    render: Option<RenderBrief> = .None
+    offer: SkillOffer = .None
+    started_ms: u64 = 0
+    shared_names: bool = false
+    record: Option<EditRecord> = .None
+    source: TurnSource
+    page: Option<WebSources> = .None
+    results_offset: u64 = 0
+    expanded: bool = false
+    id: u64
+    question: str
+    result: Option<TurnResult> = .None
+    notices: Vec<str> = []
+}
+
+@derive(Copy, Eq)
+pub enum ChatPage { Conversation, History }
+
+pub struct Dialogue {
+    scroll: ChatScroll = .Jump
+    reveal: ComposerReveal = .Free
+    focus: DraftFocus = .Away
+    viewport: DraftViewport = .Caret
+    paste: Option<ui.FieldChange> = .None
+    reference: Option<str> = .None
+    recall: Recall = .Draft
+    page: ChatPage = .Conversation
+    turns: Vec<ChatTurn> = []
+    previous: Vec<Vec<ChatTurn>> = []
 }
 
 @derive(std.Json)
 priv struct Question {
+    @std.Json(omit_empty)
+    composition: Option<SceneBrief> = .None
+    @std.Json(omit_empty)
+    animation: Option<AnimationBrief> = .None
+    @std.Json(omit_empty)
+    inspection: Option<InspectionReport> = .None
+    @std.Json(omit_empty)
+    referenceId: Option<str> = .None
+    @std.Json(omit_empty)
+    memory: Option<ChatContext> = .None
+    @std.Json(omit_empty)
+    names: Option<NameApproval> = .None
+    @std.Json(omit_empty)
+    priorTrim: Option<TrimMemory> = .None
+    skillStamp: str = ""
     revision: i64
     question: str
     frame: i64
@@ -34,65 +126,376 @@ priv struct Answer {
     pauseScan: Option<AgentScan>
 }
 
-pub fn ask(mut s: Editor) {
-    if s.model.is_empty() || !(s.chat is .Idle) || s.storage != .Idle || !(s.popup is .Closed) { return }
-    let text = s.question.trim()
+@derive(Copy, Eq)
+priv enum PauseScope { Default, Timeline, Selection, Playhead }
+
+priv fn chat_ready(s: Editor) -> bool {
+    s.chat is .Idle && s.storage == .Idle && s.popup is .Closed &&
+        s.work is .Idle && s.review is .Idle
+}
+
+// The scan worker can append notices until it releases s.work. Fold those
+// into the originating turn before leaving it.
+priv fn keep_notices(mut s: Editor) {
+    let n = s.dialogue.turns.len()
+    if n > 0 && !s.messages.is_empty() {
+        s.dialogue.turns[n-1].notices = std.mem.take(mut s.messages)
+    }
+}
+
+priv fn chat_history(mut s: Editor) {
+    if !chat_ready(s) || s.dialogue.previous.is_empty() { return }
+    s.dialogue.scroll = .Jump
+    s.dialogue.page = if s.dialogue.page == .History { .Conversation } else { .History }
+}
+
+priv fn switch_chat(mut s: Editor, id: Option<u64>) {
+    if !chat_ready(s) { return }
+    let next = Vec.new<ChatTurn>()
+    if id is .Some(key) {
+        if s.dialogue.page != .History { return }
+        for i in 0..s.dialogue.previous.len() {
+            if s.dialogue.previous[i][0].id == key {
+                next = s.dialogue.previous.remove(i) ?? return
+                break
+            }
+        }
+        if next.is_empty() { return }
+    }
+    keep_notices(mut s)
+    if !s.dialogue.turns.is_empty() {
+        s.dialogue.previous.push(std.mem.take(mut s.dialogue.turns))
+        if s.dialogue.previous.len() > MAX_PREVIOUS_CHATS { let _ = s.dialogue.previous.remove(0) ?? return }
+    }
+    s.dialogue.reference = .None
+    reset_disclosure(mut s)
+    s.dialogue.scroll = .Jump
+    s.dialogue.turns = move next
+    s.dialogue.page = .Conversation
+    s.dialogue.recall = .Draft
+    s.question.set("")
+    s.status = if id.is_some() { "Chat reopened" } else { "New chat" }
+}
+
+priv fn turn_label(source: TurnSource) -> str {
+    match source {
+        .Web => "OpenShell",
+        .Inspection => "Local inspection",
+        .WebChoice { name, .. } | .WebAnswer { name, .. } | .Visual { name, .. } | .Animation { name, .. } | .Scenes { name, .. } => model_destination(name),
+        .Credit => "Local title",
+        .Transcript { .. } => "Local transcript search",
+        .Model { name } | .Drafting { name, .. } => model_destination(name),
+        .Opening { .. } => "Local opening hold",
+        .Insert { .. } => "Local asset",
+        .Skill => "Local skill",
+        .Audio { .. } => "Local audio",
+        .Trim | .Correct { .. } => "Local trim",
+        .Pauses => "Local pause scan",
+    }
+}
+
+priv fn local_turn(s: Editor) -> bool {
+    if s.chat is .Cancelling { local, .. } { return local }
+    let n = s.dialogue.turns.len()
+    n > 0 && !(s.dialogue.turns[n-1].source is .Model { .. } | .Drafting { .. } | .WebChoice { .. } | .WebAnswer { .. } | .Visual { .. } | .Animation { .. } | .Scenes { .. })
+}
+
+priv fn pending_label(source: TurnSource, queued: bool) -> str {
+    match source {
+        .Web => "Checking web access…",
+        .WebChoice { .. } => "Choosing a web action…",
+        .WebAnswer { .. } => "Reading the page excerpt…",
+        .Inspection => "Inspecting clip locally…",
+        .Visual { .. } => if queued { "Inspecting clip locally…" } else { "Preparing visual edit…" },
+        .Animation { .. } => "Preparing animation…",
+        .Scenes { request, .. } => if request.mode == .Plan { "Planning storyboard…" } else { "Preparing scenes…" },
+        .Credit => "Checking the title…",
+        .Transcript { .. } => "Searching the transcript…",
+        .Opening { .. } => "Checking the clip opening…",
+        .Insert { .. } => "Checking placement…",
+        .Skill => "Checking project skills…",
+        .Drafting { .. } => "Drafting skill instructions…",
+        .Audio { .. } => "Checking clip audio…",
+        .Trim | .Correct { .. } => "Preparing a local trim…",
+        .Pauses => "Checking for pauses…",
+        .Model { .. } => if queued { "Contacting OpenClaw…" } else { "Waiting for OpenClaw…" },
+    }
+}
+
+pub fn ask(mut s: Editor, confirmed: bool = false) {
+    if !chat_ready(s) || s.dialogue.page != .Conversation { return }
+    let text = s.question.value.trim()
+    if s.dialogue.paste.is_some() { return }
     if text.is_empty() || text.len() > 2000 { s.status = "Enter up to 2,000 bytes of text."; return }
+    let route = draft_route(s)
+    if remote_request(s, route) && !(s.sharing is .Ready { .. }) {
+        s.status = "Check Sharing & send options before sending."
+        return
+    }
+    if !can_submit(s, route) {
+        s.status = match route {
+            .Transcript { .. } | .Removed | .Loading | .Failed | .Unknown => route_label(route, text.clone()),
+            .Web { request } => if network_question(request.masked) { "Choose a local Ollama model to check HTTPS access. Remove any attached asset." }
+                else { "Use one public HTTPS address, a private site or a short search without an asset reference. Check the media worker." },
+            .ReviewCuts => "Split or trim a video first, or ask to find pauses.",
+            _ => "Choose a model in Agent Settings for other questions. Find pauses works locally.",
+        }
+        return
+    }
+    let scenes = scene_request(s, route)
+    let drafting: Option<DraftPrompt> = if route is .DraftSkill { .Some(draft_prompt(s)) } else { .None }
+    let choosing = web_choice(s, route)
+    if route is .Plain && scene_command(text) == "compose:" { s.status = "Describe the new scenes after Compose:."; return }
+    if scenes is .Some(request) && request.mode != .Plan && s.worker == .Stopped { s.status = MEDIA_STOPPED; return }
+    let animation: Option<AnimationBrief> = if scenes.is_none() { animation_request(s, route) } else { .None }
+    if animation is .Some(brief) {
+        let reason = animation_problem(s, brief)
+        if !reason.is_empty() { s.status = move reason; return }
+        if animation_length(text.clone()) is .Some(n) && (n < 1 || n > 300) {
+            s.status = "Choose an animation length from 1 frame to 10 seconds."
+            return
+        }
+    }
+    let stamp = match s.composer { .Ready { catalog } => catalog.stamp.clone(), _ => "" }
+    let names: Option<NameApproval> = .None
+    if remote_request(s, route) {
+        let .Ready { prefs } = s.sharing else { return }
+        if !prefs.direct || choosing || drafting.is_some() {
+            let review = SendReview { names: if scenes.is_some() || choosing || drafting.is_some() { .None } else { name_approval(s) }, reference: s.dialogue.reference.clone(),
+                skill_prompt: if drafting is .Some(prompt) { std.json.encode(prompt) } else { "" },
+                animation: animation.clone(), scenes: scenes.clone(),
+                revision: s.rev, frame: s.frame, selected: selected_id(s),
+                batch: s.selection.clone(), model: s.model.clone(), question: text.clone(), stamp: stamp.clone() }
+            if !confirmed || s.disclosure != (Disclosure.Confirming { draft: review.clone() }) {
+                s.playback = .Paused
+                if choosing || drafting.is_some() { s.dialogue.scroll = .Jump }
+                s.disclosure = .Confirming { draft: move review }
+                return
+            }
+        } else if confirmed { return }
+        if scenes.is_none() && !choosing && drafting.is_none() { names = name_approval(s) }
+    } else if confirmed { return }
+    reset_disclosure(mut s)
+    if route is .ReviewCuts {
+        s.question.set("")
+        s.dialogue.recall = .Draft
+        open_tool(mut s, .Cuts)
+        return
+    }
+    let question = text.clone()
+    s.dialogue.recall = .Draft
+    keep_notices(mut s)
     s.sequence += 1
-    s.chat = .Queued { id: s.sequence, revision: s.rev }
-    s.status = "Contacting OpenClaw…"
+    let source = if route is .Pauses { TurnSource.Pauses }
+        else if move drafting is .Some(prompt) { TurnSource.Drafting { name: s.model.clone(), prompt: move prompt } }
+        else if choosing { TurnSource.WebChoice { name: s.model.clone(), question: question.clone() } }
+        else if route is .Web { .. } { TurnSource.Web }
+        else if route is .Inspection { TurnSource.Inspection }
+        else if route is .Credit { .. } { TurnSource.Credit }
+        else if scenes is .Some(request) { TurnSource.Scenes { name: s.model.clone(), request: request.clone(), revision: s.rev } }
+        else if move animation is .Some(brief) { TurnSource.Animation { name: s.model.clone(), brief: move brief, revision: s.rev } }
+        else if visual_request(route, text) {
+            let target = visual_index(s.project, text, selected_id(s), s.selection, s.frame, s.dialogue.reference)
+            TurnSource.Visual { name: s.model.clone(), clip: if target is .Some(i) { s.project.cut.clips[i].id.clone() } else { "" } }
+        }
+        else if route is .Transcript { .. } { TurnSource.Transcript { recipient: provider_for(s.model), version: s.version.clone() } }
+        else if route is .Insert { TurnSource.Insert { reference: s.dialogue.reference.clone() } }
+        else if route is .Audio { ids } { TurnSource.Audio { ids: ids.clone() } }
+        else if route is .Opening { command } {
+            let proposal = opening_reply(s.project, question, selected_id(s), s.frame, s.dialogue.reference, command)
+            TurnSource.Opening { expected: std.json.encode(proposal.edits) }
+        }
+        else if route is .Trim { TurnSource.Trim }
+        else if route is .Correct { prior } { TurnSource.Correct { prior: prior.clone() } }
+        else if route is .Skill { item } && prop(item, "recipe").is_object() { TurnSource.Skill }
+        else { TurnSource.Model { name: s.model.clone() } }
+    let memory: Option<ChatContext> = if scenes.is_some() || route is .DraftSkill { .None } else { chat_context(s, route) }
+    s.status = pending_label(source, true)
+    s.dialogue.scroll = .Jump
+    record_event(mut s.diagnostics, .Requested, .Some(s.sequence), .None, question)
+    s.dialogue.turns.push(ChatTurn { started_ms: s.diagnostics.now, id: s.sequence, shared_names: names.is_some(), question: move question, source: move source })
+    if route is .Credit { index } { review_credit(mut s, index); return }
+    if route is .Transcript { .. } && !agent_allowed(s, provider_for(s.model)) {
+        failed_turn(mut s, speech_denied(provider_for(s.model)))
+        return
+    }
+    if !choosing && route is .Web { request } {
+        let phase = if request.tool == .Choose { WebPhase.Choose } else { WebPhase.Submit { approved: false } }
+        s.chat = .Web { turn: WebTurn { id: s.sequence, revision: s.rev, request: request.clone(), phase } }
+        return
+    }
+    s.chat = .Queued { id: s.sequence, stamp, names, memory: move memory, reference: s.dialogue.reference.clone(), revision: s.rev, frame: s.frame, selected: selected_id(s), batch: s.selection.clone() }
+}
+
+priv fn finish_turn(mut s: Editor, move result: TurnResult) {
+    let n = s.dialogue.turns.len()
+    if n > 0 {
+        let started = s.dialogue.turns[n-1].started_ms
+        let elapsed = std.num.max(s.diagnostics.now, started)-started
+        let event = if result is .Failed { .. } { Diagnostic.Failed } else { Diagnostic.Answered }
+        let detail = match result { .Answer { text, .. } => text.clone(), .Failed { reason } => reason.clone() }
+        record_event(mut s.diagnostics, event, .Some(s.dialogue.turns[n-1].id), .Some(elapsed), detail)
+        s.dialogue.turns[n-1].result = .Some(move result)
+    }
+    // Only completed turns consume history. Stopping a new request must not
+    // evict the oldest answer in a full conversation.
+    if n > MAX_TURNS { let _ = s.dialogue.turns.remove(0) ?? return }
+}
+
+priv fn failed_turn(mut s: Editor, reason: str) {
+    finish_turn(mut s, .Failed { reason: reason.clone() })
+    s.status = reason.clone()
 }
 
 pub fn cancel(mut s: Editor) {
     match s.chat {
         .Idle | .Cancelling { .. } => return,
+        .Web { turn } => {
+            if turn.phase is .Stopping { .. } | .Saving { .. } { return }
+            if turn.phase is .Isolation { .. } { s.diagnostics.isolation = .Idle }
+            if turn.phase is .Fetching { job, .. } {
+                let next = turn.clone()
+                next.phase = .Stopping { job: job.clone() }
+                s.chat = .Web { turn: move next }
+            } else { s.chat = .Idle }
+        },
         .Queued { .. } => s.chat = .Idle,
-        .Waiting { id, .. } => s.chat = .Cancelling { id },
+        .Inspecting { id, .. } => s.chat = .Cancelling { id, local: true },
+        .Waiting { id, .. } => s.chat = .Cancelling { id, local: local_turn(s) },
     }
-    s.status = "Question cancelled"
+    let stopped = s.dialogue.turns.pop() ?? return
+    record_event(mut s.diagnostics, .Cancelled, .Some(stopped.id))
+    s.status = "Request stopped"
+}
+
+priv fn decode_answer(raw: str) -> Option<Answer> {
+    let response = std.json.decode<Answer>(raw) ?? return .None
+    if response.answer.is_empty() || response.answer.len() > 16000 || response.edits.len() > 10 { return .None }
+    if response.pauseScan is .Some(scan) {
+        if scan.clipIds.is_empty() || scan.clipIds.len() > 500 || !response.edits.is_empty() { return .None }
+    }
+    .Some(move response)
 }
 
 priv fn received(mut s: Editor, id: u64, raw: str) {
     let .Waiting { id: active, revision, .. } = s.chat else { return }
     if id != active { return }
+    // A layout choice must never cause a pending edit proposal to be lost.
+    if s.popup is .Layout { .. } { s.popup = .Closed }
     s.chat = .Idle
     if revision != s.rev {
-        s.status = "The cut changed. Ask again with the current timeline."
+        failed_turn(mut s, "The cut changed. Ask again with the current timeline.")
         return
     }
-    s.status = "Invalid OpenClaw reply"
-    let response = std.json.decode<Answer>(raw) ?? return
-    if response.answer.len() > 16000 || response.edits.len() > 10 { return }
-    if !s.messages.is_empty() && s.question.trim() == s.messages[0] { s.question = "" }
-    s.messages.push(response.answer.clone())
-    s.status = "OpenClaw replied"
+    let n = s.dialogue.turns.len()
+    if n > 0 && s.dialogue.turns[n-1].source is .Drafting { .. } {
+        finish_draft(mut s, id, raw)
+        return
+    }
+    if n > 0 && s.dialogue.turns[n-1].source is .Inspection {
+        finish_inspection(mut s, raw)
+        return
+    }
+    if raw == SHARING_CHANGED {
+        s.sharing = .Queued { change: .Load }
+        failed_turn(mut s, "Media sharing changed. Review Sharing & send options before trying again.")
+        return
+    }
+    if raw == SKILLS_CHANGED {
+        s.composer = .New
+        failed_turn(mut s, "Project skills changed. Check the updated context before sending again.")
+        return
+    }
+    if n > 0 && s.dialogue.turns[n-1].source is .Transcript { recipient, version } {
+        let expected = version.clone()
+        finish_search(mut s, recipient, expected, raw)
+        return
+    }
+    if n > 0 && s.dialogue.turns[n-1].source is .Audio { ids } {
+        let targets = ids.clone()
+        received_audio(mut s, id, raw, targets)
+        return
+    }
+    let envelope = json(raw)
+    if raw == CHECK_REPLY && n > 0 && s.dialogue.turns[n-1].source is .Model { .. } {
+        start_isolation(mut s,id)
+        return
+    }
+    if n > 0 && s.dialogue.turns[n-1].source is .WebChoice { .. } | .WebAnswer { .. } {
+        receive_research(mut s, id, envelope)
+        return
+    }
+    if n > 0 && s.dialogue.turns[n-1].source is .Scenes { .. } {
+        let turn = s.dialogue.turns[n-1]
+        receive_scenes(mut s, if turn.page.is_some() { turn.id } else { id }, envelope)
+        return
+    }
+    if n > 0 && s.dialogue.turns[n-1].source is .Animation { .. } {
+        receive_animation(mut s, id, envelope)
+        return
+    }
+    if n > 0 && s.dialogue.turns[n-1].source is .Visual { .. } {
+        receive_visual(mut s, id, envelope)
+        return
+    }
+    if (try envelope.get("sequence")).is_ok() {
+        receive_sequence(mut s, id, envelope)
+        return
+    }
+    let .Some(response) = decode_answer(raw) else { failed_turn(mut s, "Invalid OpenClaw reply"); return }
+    if n > 0 && s.dialogue.turns[n-1].source is .Opening { expected } &&
+        (response.pauseScan.is_some() || std.json.encode(response.edits) != expected) {
+        failed_turn(mut s, "The opening hold did not match the request.")
+        return
+    }
+    if n > 0 && s.question.value.trim() == s.dialogue.turns[n-1].question { s.question.set("") }
+    s.dialogue.reference = .None
+    // Even if proposal validation fails, its instructions must never return
+    // as ordinary discussion in the next prompt.
+    let kind = if !local_turn(s) && response.edits.is_empty() && response.pauseScan.is_none() {
+        AnswerKind.Discussion
+    } else { AnswerKind.Operation }
+    finish_turn(mut s, .Answer { text: response.answer.clone(), kind })
+    s.status = if local_turn(s) { "Local request complete" } else { "OpenClaw replied" }
     if response.edits.is_empty() && response.pauseScan.is_none() { return }
-    if !(s.work is .Idle) || !(s.review is .Idle) || !(s.popup is .Closed) || s.storage != .Idle {
-        s.status = "Finish the current action and ask for the edits again."
+    if response.pauseScan.is_some() && n > 0 && s.dialogue.turns[n-1].source is .Insert { .. } {
+        s.status = "The placement did not match the request."
         return
     }
-    if response.pauseScan is .Some(scan) {
-        if scan.clipIds.is_empty() || scan.clipIds.len() > 500 || !response.edits.is_empty() { return }
+    let error = if !(s.work is .Idle) || !(s.review is .Idle) || !(s.popup is .Closed) || s.storage != .Idle {
+        "Finish the current action and ask for the edits again."
+    } else if response.pauseScan is .Some(scan) {
         find_pauses(mut s, .Some(scan.clone()))
         return
+    } else { offer_edits(mut s, revision, response.edits) }
+    if !error.is_empty() {
+        s.messages.push(error.clone())
+        s.status = move error
     }
-    let value = "{\"revision\":\"$revision\",\"edits\":${std.json.encode(response.edits)}}"
-    let args = std.json.decode<Params>(value) ?? return
-    let data = std.json.decode<std.json.Value>(value) ?? return
-    let error = propose(mut s, "openclaw", data, args)
-    if !error.is_empty() { s.status = move error }
 }
 
-pub fn start_agent(model: str) -> Option<std.sys.PipeChild> needs { std.sys.Env, std.sys.Process } {
-    if model.is_empty() { return .None }
-    std.sys.Process.ignore_sigpipe()
-    let script = std.sys.Env.var("CLAWCUT_AGENT_HOST") ?? return .None
-    let cmd = std.sys.command("node")
-    cmd.stdout = .Null
-    cmd.stderr = .Inherit
-    std.sys.arg(mut cmd, script)
-    let child = std.sys.spawn_stdin(cmd) ?? return .None
-    .Some(move child)
+priv fn offer_edits(mut s: Editor, revision: i64, edits: Vec<std.json.Value>) -> str {
+    let value = "{\"revision\":\"$revision\",\"edits\":${std.json.encode(edits)}}"
+    let args = std.json.decode<Params>(value) ?? return "Invalid OpenClaw proposal"
+    let data = std.json.decode<std.json.Value>(value) ?? return "Invalid OpenClaw proposal"
+    let n = s.dialogue.turns.len()
+    if n == 0 { return "No active request." }
+    let turn = s.dialogue.turns[n-1]
+    let id = turn.id
+    let origin = if turn.source is .Credit { "local title" }
+        else if turn.source is .Insert { .. } { "local asset" }
+        else if turn.source is .Opening { .. } { "local opening hold" }
+        else if turn.source is .Trim | .Correct { .. } { "local trim" }
+        else if local_turn(s) { "local skill" } else { "OpenClaw" }
+    // Only a correction frozen at send time may restore removed frames.
+    // Require the exact single edit independently reconstructed in the window.
+    let previous: Option<TrimMemory> = .None
+    if turn.source is .Correct { prior } {
+        let expected = corrected_answer(s.project, turn.question, prior) ?? return "The cut changed. Ask again."
+        if std.json.encode(expected.edits) != std.json.encode(edits) { return "The revised trim did not match the request." }
+        previous = .Some(prior.clone())
+    }
+    propose(mut s, "openclaw", data, args, origin, .Some(id), previous)
 }
 
 priv fn signal(mut pipe: std.sys.PipeChild, text: str) -> bool needs { std.sys.Process } {
@@ -103,79 +506,762 @@ priv fn signal(mut pipe: std.sys.PipeChild, text: str) -> bool needs { std.sys.P
     true
 }
 
-pub fn chat_io(mut s: Editor, doc: Document, session: str, mut host: std.sys.PipeChild, now: u64) needs { std.sys.Fs, std.sys.Process } {
+// Freeze the submitted text, playhead and selection on Ask. Read the cut
+// only after confirming its revision, and leave later draft edits alone.
+priv fn queued_question(s: Editor, doc: Document) -> Option<Question> {
+    let .Queued { id, revision, stamp, names, memory, reference, frame, selected, batch } = s.chat else { return .None }
+    let n = s.dialogue.turns.len()
+    if revision != s.rev || n == 0 { return .None }
+    let turn = s.dialogue.turns[n-1]
+    if turn.source is .WebChoice { .. } | .WebAnswer { .. } | .Drafting { .. } { return .None }
+    let question = turn.question.clone()
+    if turn.page.is_some() {
+        let .Scenes { name, request, .. } = turn.source else { return .None }
+        question = scene_question(turn)
+        if id <= turn.id || name != s.model || !model_ready(s) || request.brief.plan.is_none() ||
+            scene_mode(question, request.brief) != .Some(request.mode) { return .None }
+    } else if turn.id != id { return .None }
+    let prior: Option<TrimMemory> = if s.dialogue.turns[n-1].source is .Correct { prior } { .Some(prior.clone()) } else { .None }
+    if reference is .Some(key) && reference_index(s, key).is_none() { return .None }
+    let animation: Option<AnimationBrief> = if s.dialogue.turns[n-1].source is .Animation { brief, .. } { .Some(brief.clone()) } else { .None }
+    let composition: Option<SceneBrief> = if s.dialogue.turns[n-1].source is .Scenes { request, .. } { .Some(request.brief.clone()) } else { .None }
+    .Some(Question { composition, animation, names: names.clone(), memory: memory.clone(), referenceId: reference.clone(), priorTrim: prior, revision, skillStamp: stamp.clone(), frame, selected: selected.clone(), batch: batch.clone(),
+        question: move question, project: snapshot_document(s, doc) })
+}
+
+priv fn command_text(question: str) -> str {
+    let text = std.text.lower(question.trim().clone())
+    for prefix in ["can you ", "could you ", "would you ", "will you "] {
+        if text.starts_with(prefix) { text = text[prefix.len()..text.len()].clone(); break }
+    }
+    if text.starts_with("please ") { text = text[7..text.len()].clone() }
+    if text.ends_with(".") || text.ends_with("!") || text.ends_with("?") {
+        text = text[0..text.len()-1].clone()
+    }
+    move text
+}
+
+// Match the small, explicit Find pauses command without sending the cut to a
+// model. Broader natural-language requests remain in the OpenClaw planner.
+priv fn pauses_intent(question: str) -> Option<PauseScope> {
+    let text = command_text(question)
+    let command = false
+    for prefix in ["review ", "remove ", "find ", "cut out ", "cut "] {
+        if text.starts_with(prefix) { text = text[prefix.len()..text.len()].clone(); command = true; break }
+    }
+    if !command { return .None }
+    for article in ["all the ", "all ", "the "] {
+        if text.starts_with(article) { text = text[article.len()..text.len()].clone(); break }
+    }
+    let matched = false
+    let tail = ""
+    for subject in ["internal pauses", "silent gaps", "interior pauses", "pauses"] {
+        if text == subject { matched = true; break }
+        if text.starts_with("$subject ") {
+            tail = text[subject.len()..text.len()].trim().clone()
+            matched = true
+            break
+        }
+    }
+    if !matched { return .None }
+    if tail.is_empty() { return .Some(.Default) }
+    let scope = ""
+    for preposition in ["in ", "from ", "across "] {
+        if tail.starts_with(preposition) { scope = tail[preposition.len()..tail.len()].clone(); break }
+    }
+    if scope.is_empty() { return .None }
+    match scope {
+        "this clip" | "this video clip" | "this clips" | "this video clips" |
+        "the selected clip" | "the selected video clip" | "the selected clips" | "the selected video clips" |
+        "the clip" | "the video clip" | "the clips" | "the video clips" |
+        "my clip" | "my video clip" | "my clips" | "my video clips" => .Some(.Selection),
+        "the video clip at the playhead" => .Some(.Playhead),
+        "video" | "this video" | "my video" | "the video" => .Some(.Default),
+        "timeline" | "the timeline" | "my timeline" |
+        "whole timeline" | "the whole timeline" | "my whole timeline" |
+        "entire timeline" | "the entire timeline" | "my entire timeline" |
+        "whole video" | "the whole video" | "my whole video" |
+        "entire video" | "the entire video" | "my entire video" => .Some(.Timeline),
+        _ => .None,
+    }
+}
+
+priv fn pause_targets(project: Project, selected: Option<str>, move batch: Vec<str>, frame: i64,
+    scope: PauseScope) -> Vec<str> {
+    let timeline = clawcut.compile(project.cut.clips, project.assets)
+    if scope == .Playhead {
+        for item in timeline.clips {
+            if (item.kind ?? "") == "video" && item.clip.start <= frame && frame < item.clip.start+item.clip.frames {
+                return [item.clip.id.clone()]
+            }
+        }
+        return []
+    }
+    let chosen = Set.new<str>()
+    if scope == .Selection || scope == .Default && selected.is_some() {
+        let .Some(id) = selected else { return [] }
+        if !batch.contains(id) { batch = [id.clone()] }
+        for item in timeline.clips {
+            if batch.contains(item.clip.id) { chosen.insert((item.clip.linkedTo ?? item.clip.id).clone()) }
+        }
+        if scope == .Selection && chosen.is_empty() { return [] }
+    }
+    let result = Vec.new<str>()
+    for item in timeline.clips {
+        if (item.kind ?? "") != "video" { continue }
+        if scope != .Timeline && !(scope == .Default && selected.is_none()) && !chosen.contains(item.clip.id) { continue }
+        result.push(item.clip.id.clone())
+    }
+    move result
+}
+
+priv fn local_pause_reply(question: Question) -> Option<str> {
+    if question.referenceId.is_some() || question.question.starts_with("/") { return .None }
+    let .Some(scope) = pauses_intent(question.question) else { return .None }
+    let .Some(project) = project(question.project) else { return .None }
+    let ids = pause_targets(project, question.selected.clone(), question.batch.clone(), question.frame, scope)
+    if ids.is_empty() { return .Some(r#"{"answer":"Which video clips should I review?","edits":[]}"#) }
+    .Some(std.json.encode(Answer { answer: "Finding pauses locally.", edits: [],
+        pauseScan: .Some(AgentScan { clipIds: move ids, includeEdges: false }) }))
+}
+
+priv fn finish_local_pause(mut s: Editor, request: Question, id: u64, revision: i64, now: u64) -> bool {
+    if move local_pause_reply(request) is .Some(raw) {
+        s.chat = .Waiting { id, revision, since: now }
+        received(mut s, id, raw)
+        return true
+    }
+    false
+}
+
+priv fn expire_question(mut s: Editor, now: u64) {
+    let .Waiting { id, revision, since } = s.chat else { return }
+    if revision == s.rev && now-since < 185000 { return }
+    s.chat = .Cancelling { id, local: local_turn(s) }
+    let reason = if revision != s.rev { "Cut changed. Ask again." }
+        else if local_turn(s) { "Local request timed out." } else { "OpenClaw timed out." }
+    failed_turn(mut s, reason)
+}
+
+// Never block the UI waiting for sandbox deletion. Queue a retry until the
+// old worker exits, then recreate its private directory and both tokens.
+priv fn agent_tick(mut s: Editor, rt: Runtime, root: str, doc: Document, move host: AgentRuntime, now: u64) -> AgentRuntime
+    needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock } {
+    if s.chat is .Web { .. } { return move host }
+    if s.chat is .Inspecting { id, revision, since, .. } &&
+        (revision != s.rev || now-since >= 35000 || s.worker == .Stopped) {
+        s.chat = .Cancelling { id, local: true }
+        failed_turn(mut s, "The clip changed or inspection stopped. Check the clip and try again.")
+    }
+    let local = !(s.chat is .Idle) && local_turn(s)
+    let dir = if local { rt.session.clone() } else { "${rt.session}/agent" }
+    expire_question(mut s, now)
+    if s.chat is .Waiting { id, .. } {
+        if move take("$dir/reply-$id") is .Some(raw) { received(mut s, id, raw) }
+    }
+    // A replay belongs to the broker even if the configured model is
+    // unavailable. Cancelling it must not tear down the unrelated Gateway.
+    if local {
+        if s.chat is .Cancelling { id, .. } {
+            discard("$dir/inspect-$id")
+            discard("$dir/reply-$id")
+            s.chat = .Idle
+        }
+        if !(s.chat is .Queued { .. }) { return move host }
+    } else if move host is .Running { child, phase, model } {
+        let exit = child.try_wait() ?? .Some(.Unknown)
+        if phase is .Retiring { since } {
+            if exit.is_none() && now-since < 22000 { return .Running { child: move child, phase, model: move model } }
+            child.abort()
+            host = .Unavailable
+        } else if exit.is_some() {
+            child.abort()
+            host = .Unavailable
+            let remote = provider_for(model) != .Ollama
+            let reason = if model == s.model && model == API_CHOICE && exit is .Some(.Code { code: 8 }) {
+                "Set OPENAI_API_KEY in the environment and restart Clawcut to use the OpenAI API."
+            } else if model == s.model && model == API_CHOICE && exit is .Some(.Code { code: 3 }) {
+                "The saved provider changed. Select the OpenAI API again before sending."
+            } else if model == s.model && model == API_CHOICE && exit is .Some(.Code { code: 7 }) {
+                "Could not verify the OpenAI API reply. Check your API key, connection and system curl installation, then try again."
+            } else if model == s.model && (exit is .Some(.Code { code: 3 }) || remote && exit is .Some(.Code { code: 7 })) {
+                if !(s.models is .Checking { .. } | .Saving { .. }) { refresh_models(mut s) }
+                if remote { "Could not verify a reply from ${provider_name(provider_for(model))}. Check your connection and refresh Models." }
+                else { "Local Ollama model unavailable. Refresh Models to retry." }
+            } else { "Check OpenShell and Docker. Ask to retry." }
+            if s.chat is .Waiting { .. } { s.chat = .Idle; failed_turn(mut s, reason) }
+            else if model == s.model && s.chat is .Idle { s.status = reason.clone() }
+        } else if model != s.model || s.chat is .Cancelling { .. } || link_state(s, provider_for(model)) == .Removing {
+            // Preserve a question queued for the new model until the old host exits.
+            child.close_stdin()
+            if s.chat is .Cancelling { .. } { s.chat = .Idle }
+            return .Running { child: move child, phase: .Retiring { since: now }, model: move model }
+        } else {
+            if phase is .Starting && take("$dir/ready") is .Some(sandbox) {
+                phase = .Ready { sandbox }
+                record_event(mut s.diagnostics, .Ready)
+                if s.chat is .Idle { s.status = "OpenClaw ready" }
+            }
+            host = .Running { child: move child, phase, model: move model }
+        }
+    } else { host = if s.model.is_empty() { .Disabled } else { .Unavailable } }
+    if s.chat is .Cancelling { .. } { s.chat = .Idle }
+    if s.chat is .Inspecting { id, revision, request, .. } {
+        let .Some(raw) = take("${rt.session}/reply-$id") else { return move host }
+        let .Some(input) = inspected_question(s, id, request, raw) else {
+            s.chat = .Idle
+            failed_turn(mut s, "Could not verify the local inspection. Check the clip and try again.")
+            return move host
+        }
+        return submit_question(mut s, rt, root, move host, now, id, revision, false, dir, input)
+    }
+    let .Queued { id, revision, .. } = s.chat else { return move host }
+    let n = s.dialogue.turns.len()
+    if n > 0 && s.dialogue.turns[n-1].source is .Inspection | .Visual { .. } {
+        let dir = rt.session
+        if !local {
+            let reason = visual_problem(s)
+            if !reason.is_empty() { s.chat = .Idle; failed_turn(mut s, reason); return move host }
+        }
+        if inspection_request(s) is .Some(request) && write("$dir/inspect-$id", std.json.encode(request)) && write("$dir/inspection", "$id") {
+            if local { s.chat = .Waiting { id, revision, since: now } }
+            else if queued_question(s, doc) is .Some(q) {
+                s.chat = .Inspecting { id, revision, since: now, request: std.json.encode(q) }
+            } else {
+                discard("$dir/inspect-$id")
+                s.chat = .Idle
+                failed_turn(mut s, "The cut changed. Ask again.")
+            }
+        } else {
+            discard("$dir/inspect-$id")
+            s.chat = .Idle
+            failed_turn(mut s, "Select an image or video clip up to 10 seconds. Split a longer clip first.")
+        }
+        return move host
+    }
+    let raw = if n > 0 && s.dialogue.turns[n-1].source is .Drafting { name, prompt } {
+        if !model_ready(s) || name != s.model || s.dialogue.turns[n-1].id != id || revision != s.rev ||
+            s.dialogue.turns[n-1].question != prompt.question {
+            s.chat = .Idle
+            failed_turn(mut s, "The skill request changed. Ask again.")
+            return move host
+        }
+        std.json.encode(prompt)
+    } else if n > 0 && s.dialogue.turns[n-1].source is .WebChoice { .. } | .WebAnswer { .. } {
+        let .Some(input) = research_input(s, id, revision) else {
+            s.chat = .Idle
+            failed_turn(mut s, "Web request changed. Check the model and try again.")
+            return move host
+        }
+        move input
+    } else if n > 0 && s.dialogue.turns[n-1].source is .Transcript { recipient, version } {
+        let .Some(input) = search_request(s, recipient, version, s.dialogue.turns[n-1].question) else {
+            s.chat = .Idle
+            failed_turn(mut s, "Transcript is not ready or access changed. Search again.")
+            return move host
+        }
+        move input
+    } else {
+        let .Some(request) = queued_question(s, doc) else {
+            s.chat = .Idle
+            failed_turn(mut s, "The cut changed. Ask again.")
+            return move host
+        }
+        if local {
+            if finish_local_pause(mut s, request, id, revision, now) { return move host }
+        }
+        std.json.encode(request)
+    }
+    submit_question(mut s, rt, root, move host, now, id, revision, local, dir, raw)
+}
+
+priv fn submit_question(mut s: Editor, rt: Runtime, root: str, move host: AgentRuntime, now: u64,
+    id: u64, revision: i64, local: bool, dir: str, raw: str) -> AgentRuntime
+    needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock } {
+    if !local {
+        host = match move host {
+            .Unavailable => agent_host(rt, root, s.model),
+            .Disabled => AgentRuntime.Disabled,
+            .Running { child, phase, model } => AgentRuntime.Running { child: move child, phase, model: move model },
+        }
+    }
+    let end = std.sys.Clock.now()+180_000_000_000
+    if (!local && !(host is .Running { .. })) || raw.len() > 33554432 || !write("$dir/ask-$id", raw) ||
+        !write("$dir/ask", "{\"id\":$id,\"end\":$end}") {
+        discard("$dir/ask-$id")
+        s.chat = .Idle
+        failed_turn(mut s, if local { "Could not check project skills." } else { "Could not submit the question. Check OpenClaw and retry." })
+    } else {
+        s.chat = .Waiting { id, revision, since: now }
+        s.status = pending_label(s.dialogue.turns[s.dialogue.turns.len()-1].source, false)
+    }
+    move host
+}
+
+priv fn show_turn(mut v: ui.View<Action>, s: Editor, turn: ChatTurn, latest: bool) {
+    let body = v.style(ui.Style { font: face(13.0, 0), color: ink(s, TEXT) })
+    v.col("turn-${turn.id}", ui.Box { gap: 6.0, pad: ui.Insets.xy(0.0, 5.0) }) { mut v =>
+        label(mut v, s, "You", 12.0, 2)
+        v.text_box("question", turn.question, .Fill, .Hug, body)
+        match turn.result {
+            .Some(.Answer { text, .. }) => {
+                v.row("reply", ui.Box { gap: 8.0 }) { mut v =>
+                    label(mut v, s, "Agent", 12.0, 2)
+                    let style = v.style(ui.Style { font: face(12.0, 0), color: ink(s, DIM), text_align: .Some(.Right) })
+                    v.text_box("model", turn_label(turn.source), .Fill, .Hug, style)
+                }
+                v.text_box("answer", text, .Fill, .Hug, body)
+                if turn.source is .Drafting { .. } { offer_skill(mut v, s, turn) }
+                if turn.page is .Some(page) { web_results(mut v, s, turn, page) }
+            },
+            .Some(.Failed { reason }) => label(mut v, s, reason, 12.0, 1, DIM),
+            .None => {
+                if latest && s.chat is .Web { turn: request } { web_controls(mut v, s, request) }
+                else { label(mut v, s, pending_label(turn.source, s.chat is .Queued { .. } | .Inspecting { .. }), 12.0, 1, DIM) }
+            },
+        }
+        if turn.record is .Some(record) && record.outcome != .Pending {
+            label(mut v, s, review_label(record.outcome), 12.0, 2)
+            for i in 0..record.changes.len() {
+                v.text_box("change-$i", record.changes[i], .Fill, .Hug, body)
+            }
+        }
+        for notice in turn.notices { label(mut v, s, notice, 12.0, 1, DIM) }
+        if latest { for notice in s.messages { label(mut v, s, notice, 12.0, 1, DIM) } }
+    }
+}
+
+// Project only the host's display text into the scene. Commands and model
+// approval still use the live runtime and the editor's chat state.
+priv fn gateway_label(host: AgentRuntime) -> str {
+    match host {
+        .Running { phase: .Starting, .. } => "Starting…",
+        .Running { phase: .Ready { .. }, .. } => "Ready",
+        .Running { phase: .Retiring { .. }, .. } => "Restarting…",
+        _ => "Unavailable",
+    }
+}
+
+priv fn chat_status(s: Editor) -> str {
     match s.chat {
-        .Idle => {},
-        .Queued { id, revision } => {
-            s.chat = .Idle
-            if revision != s.rev { s.status = "The cut changed. Ask again."; return }
-            let request = Question { revision, frame: s.frame, selected: selected_id(s), batch: s.selection.clone(),
-                question: s.question.trim().clone(), project: snapshot_document(s, doc) }
-            if !write("$session/ask-$id", std.json.encode(request)) || !signal(mut host, "ask $id") {
-                s.status = "OpenClaw host unavailable. Check the desktop model build."
-                return
-            }
-            s.messages.clear()
-            s.messages.push(request.question.clone())
-            s.chat = .Waiting { id, revision, since: now }
-            s.status = "Waiting for OpenClaw…"
+        .Idle => s.gateway_label.clone(),
+        .Cancelling { .. } => "Stopping…",
+        .Web { turn } => match turn.phase {
+            .Permission { .. } | .SiteReview { .. } | .Share { .. } => "Needs permission",
+            .Choose => "Choose action",
+            .Stopping { .. } => "Stopping…",
+            _ => "Thinking…",
         },
-        .Waiting { id, revision, since } => {
-            if revision != s.rev || now-since >= 185000 {
-                s.chat = .Cancelling { id }
-                s.status = if revision != s.rev { "Cut changed. Ask again." } else { "OpenClaw timed out." }
-            } else if move take("$session/reply-$id") is .Some(raw) {
-                received(mut s, id, raw)
-            }
-        },
-        .Cancelling { id } => {
-            let _ = signal(mut host, "cancel $id")
-            let _ = take("$session/reply-$id")
-            s.chat = .Idle
-        },
+        _ => "Thinking…",
+    }
+}
+
+priv fn compact_status(s: Editor) -> str {
+    match chat_status(s) {
+        "Needs permission" => "Review",
+        "Choose action" => "Choose",
+        text => text.clone(),
+    }
+}
+
+priv fn chat_bar(mut v: ui.View<Action>, s: Editor) {
+    let history = s.dialogue.page == .History
+    let ready = chat_ready(s)
+    v.row("chats", ui.Box { w: .Fill, gap: 1.0, align: .Center }) { mut v =>
+        let width = geometry(s, v.width(), v.height()).agent.size
+        if !history && s.dialogue.scroll is .Reading {
+            button(mut v, s, "latest", "Latest", "ArrowDown", .Latest, 28.0, 29.0)
+            v.rect("space", ui.Box { w: .Fill })
+        } else if width < 320.0 {
+            v.rect("space", ui.Box { w: .Fill })
+        } else {
+            let status = if width < 365.0 { compact_status(s) } else { chat_status(s) }
+            v.text_box("status", status, .Fill, fixed(16.0), v.style(ui.Style { font: face(12.0, 0), color: ink(s, DIM), clip_children: true }))
+        }
+        button(mut v, s, "tools", "Timeline tools", "SlidersHorizontal", .Panel { panel: .Agent }, 27.0, 29.0)
+        button(mut v, s, "history", if history { "Back to chat" } else { "Chat history" }, "History", .ChatHistory,
+            28.0, 29.0, "", TRANSPARENT, TRANSPARENT, 17.0, ready && !s.dialogue.previous.is_empty())
+        button(mut v, s, "new", "New chat", "SquarePen", .NewChat, 28.0, 29.0, "", TRANSPARENT, TRANSPARENT, 17.0, ready)
     }
 }
 
 pub fn chat_panel(mut v: ui.View<Action>, s: Editor) {
-    label(mut v, s, "OpenClaw", 16.0, 2)
-    label(mut v, s, "Ollama   ·   ${s.model}", 12.0, 1, DIM)
-    label(mut v, s, "Sends your question and timeline context to the local model. Review edits before applying.", 12.0, 0, DIM)
-    line(mut v, s, "separator")
-    for i in 0..s.messages.len() {
-        label(mut v, s, if i == 0 { "You" } else { "OpenClaw" }, 12.0, 2)
-        let style = v.style(ui.Style { font: face(13.0, 0), color: ink(s, TEXT) })
-        v.item_styled(i, s.messages[i], style)
+    if s.dialogue.page == .History {
+        label(mut v, s, "Recent chats in this window", 13.0, 2)
+        label(mut v, s, "Up to $MAX_PREVIOUS_CHATS previous chats, $MAX_TURNS turns each.", 12.0, 0, DIM)
+        label(mut v, s, "Opening a chat clears your draft.", 12.0, 0, DIM)
+        let count = s.dialogue.previous.len()
+        for i in 0..count {
+            let turns = s.dialogue.previous[count-1-i]
+            let first = turns[0]
+            v.row("chat-${first.id}", ui.Box { gap: 8.0, align: .Center }) { mut v =>
+                button(mut v, s, "open", "Open chat ${i+1}", "", .OpenChat { id: first.id }, 52.0, 30.0, "Open", WHITE, LINE)
+                v.text_box("title", first.question, .Fill, .Hug, v.style(ui.Style { font: face(13.0, 0), color: ink(s, TEXT) }))
+            }
+        }
+        return
+    }
+    let provider = provider_name(provider_for(s.model))
+    let route = draft_route(s)
+    let choosing = s.chat is .Idle && web_choice(s, route)
+    let help = if choosing { web_notice(s) }
+        else if route is .DraftSkill && model_ready(s) { "$provider receives your request, recent chat, edit outcomes and available animation settings to draft instructions. Review Timeline context before sending." }
+        else if !model_ready(s) && !(s.popup is .Settings { .. }) || s.model.is_empty() { "Place media, extract audio, find pauses or run saved recipes locally. For other questions, choose a model in Agent Settings." }
+        else { "For model requests, $provider receives your question, recent discussion, edit outcomes, timeline and matching skill instructions. Check Timeline context before sending." }
+    let count = s.dialogue.turns.len()
+    if count == 0 && !choosing {
+        let layout = geometry(s, v.width(), v.height())
+        if s.workspace.dock != .Above || layout.viewer_height >= 330.0 {
+            label(mut v, s, "What would you like to edit?", if layout.agent.size < 310.0 { 14.0 } else { 16.0 }, 2)
+        }
+        for choice in [PromptChoice.Summary, PromptChoice.Trims] {
+            let title = if choice == .Summary { "Summarize this cut" } else { "Suggest tighter trims" }
+            let glyph = if choice == .Summary { "ListVideo" } else { "Scissors" }
+            suggestion(mut v, s, glyph, title, .Prompts { event: .Insert { choice: choice.clone() } },
+                chat_ready(s) && prompt_text(s, choice).len() <= 2000)
+        }
+        suggestion(mut v, s, "Plug", "Connect an external agent via MCP", .Setup { event: .Connect })
+    }
+    if count > 0 || !s.question.value.trim().is_empty() {
+        label(mut v, s, help, 12.0, 0, DIM)
+    }
+    for i in 0..count {
+        let turn = s.dialogue.turns[i]
+        line(mut v, s, "separator-${turn.id}")
+        show_turn(mut v, s, turn, i+1 == count)
+    }
+    if choosing && s.disclosure is .Confirming { .. } && route is .Web { request } {
+        label(mut v, s, "Web question for ${model_destination(s.model)}", 13.0, 2)
+        v.text_box("masked", request.masked, .Fill, .Hug, v.style(ui.Style { font: face(13.0, 0), color: ink(s, TEXT) }))
+    }
+    if route is .DraftSkill && s.disclosure is .Confirming { draft } {
+        label(mut v, s, "Skill request for ${model_destination(s.model)}", 13.0, 2)
+        v.text_box("payload", std.json.encode_pretty(json(draft.skill_prompt)), .Fill, .Hug,
+            v.style(ui.Style { font: face(13.0, 0), color: ink(s, TEXT) }))
+    }
+    if s.chat is .Idle && s.workspace.dock == .Above && geometry(s, v.width(), v.height()).viewer_height < 450.0 {
+        let scenes = scene_request(s, route)
+        let animation: Option<AnimationBrief> = if scenes.is_none() { animation_request(s, route) } else { .None }
+        composer_notices(mut v, s, route, choosing, remote_request(s, route), scenes, animation)
+    }
+}
+
+priv fn missing_model(s: Editor) -> bool {
+    if s.provider_tab != provider_for(s.model) || linking(link_state(s, s.provider_tab)) { return false }
+    match s.models {
+        .Ready { .. } | .SaveFailed { .. } => !model_ready(s),
+        .Unavailable | .UnknownAccount => true,
+        _ => false,
+    }
+}
+
+priv fn composer_model(mut v: ui.View<Action>, s: Editor) {
+    let name = model_label(s)
+    let dot = if !model_ready(s) { DIM } else if provider_for(s.model) == .Ollama { 0x006a4fu32 }
+        else if dark_appearance(s) { 0xffbf5fu32 } else { 0x915000u32 }
+    v.stack("models", ui.Box { w: .Fill, h: fixed(30.0), style: paint(mut v, s, CONTROL, 6.0, OUTLINE) }) { mut v =>
+        v.row("face", ui.Box { h: .Fill, align: .Center, pad: ui.Insets.xy(8.0, 0.0), gap: 6.0 }) { mut v =>
+            v.rect("dot", ui.Box { w: fixed(6.0), h: fixed(6.0), style: paint(mut v, s, dot, 3.0) })
+            v.text_box("model", name, .Fill, fixed(16.0), v.style(ui.Style { font: face(12.0, 0), color: ink(s, TEXT), clip_children: true }))
+            icon(mut v, s, "ChevronDown", 13.0)
+        }
+        if s.chat is .Idle {
+            let open = Action.Setup { event: .PickModel }
+            hit(mut v, "Model provider · $name", open.clone())
+            v.on_key(.Enter, ui.Mods {}, open.clone())
+            v.on_key(.Space, ui.Mods {}, open.clone())
+            v.on_key(.Down, ui.Mods {}, move open)
+        }
+    }
+}
+
+priv fn composer_send(mut v: ui.View<Action>, s: Editor, title: str, enabled: bool) {
+    let idle = s.chat is .Idle
+    let key = if idle { "ask" } else { "cancel" }
+    let fill = if idle { CONTROL } else { TEXT }
+    v.stack(key, ui.Box { w: fixed(32.0), h: fixed(32.0), style: paint(mut v, s, fill, 16.0, OUTLINE) }) { mut v =>
+        v.row("face", ui.Box { h: .Fill, align: .Center, justify: .Center }) { mut v =>
+            if idle { icon(mut v, s, "ArrowUp", 16.0) }
+            else { v.rect("stop", ui.Box { w: fixed(12.0), h: fixed(12.0), style: paint(mut v, s, WHITE, 2.0) }) }
+        }
+        if enabled {
+            let msg = if idle { Action.Ask } else { Action.CancelQuestion }
+            hit(mut v, title, msg.clone())
+            v.on_key(.Enter, ui.Mods {}, msg.clone())
+            v.on_key(.Space, ui.Mods {}, move msg)
+        } else {
+            v.rect("disabled", ui.Box { h: .Fill, style: v.style(ui.Style {
+                bg: .Some(ui.Color.from_rgb(if dark_appearance(s) { 0x24252au32 } else { 0xf1f3f7u32 }, 0.6)), radius: 16.0 }) })
+        }
+    }
+}
+
+// When the timeline leaves only a short Agent panel, show these explanations
+// in the scrolling discussion so that the destination and actions stay together.
+priv fn composer_notices(mut v: ui.View<Action>, s: Editor, route: DraftRoute, choosing: bool, remote: bool,
+    scenes: Option<SceneRequest>, animation: Option<AnimationBrief>) {
+    let style = v.style(ui.Style { font: face(12.0, 1), color: ink(s, TEXT) })
+    if choosing && route is .Web { request } {
+        let hint = if network_question(request.masked) { "Address hidden. Check the HTTPS root only. No page content or redirects." }
+            else if remote { "Address hidden. Review before sharing page text." }
+            else { "Address hidden. Ollama can read a page excerpt." }
+        if !network_question(request.masked) && scene_intent(request.masked) is .Some(mode) { hint.push(" ${scene_notice(SceneRequest { mode, brief: SceneBrief {} })}") }
+        v.text_box("web", hint, .Fill, .Hug, style)
+    } else if (!remote || route is .Skill { .. }) && !route_label(route, s.question.value).is_empty() {
+        v.text_box("match", route_label(route, s.question.value), .Fill, .Hug, style)
+    }
+    if scenes is .Some(request) {
+        v.text_box("scenes", scene_notice(request), .Fill, .Hug, style)
+    } else if animation is .Some(brief) {
+        let info = animation_problem(s, brief)
+        if info.is_empty() { info = "Offline animation preview. The model gets text only. Review before adding to Media." }
+        v.text_box("animation", info, .Fill, .Hug, style)
+    } else if visual_request(route, s.question.value) {
+        v.text_box("inspection", "The model gets region bounds and motion. Images and detected words stay local.", .Fill, .Hug, style)
     }
 }
 
 pub fn chat_box(mut v: ui.View<Action>, s: Editor) {
     let idle = s.chat is .Idle
-    v.col("composer", ui.Box { h: fixed(140.0), pad: ui.Insets.all(12.0) }) { mut v =>
-        v.col("box", ui.Box { h: .Fill, pad: ui.Insets.all(10.0), style: paint(mut v, s, 0xf1f3f7, 11.0, OUTLINE) }) { mut v =>
-            let style = v.style(ui.Style { color: ink(s, TEXT), bg: color(TRANSPARENT), font: face(13.0, 0) })
-            let spec = ui.FieldSpec { w: .Fill, h: fixed(37.0), font: .Some(face(13.0, 0)), style }
-            v.field("question", "Ask about this cut…", s.question, spec) { move value => Action.Question { text: move value } }
+    let route = draft_route(s)
+    let remote = idle && s.dialogue.page == .Conversation && remote_request(s, route)
+    let confirming = remote && s.disclosure is .Confirming { .. }
+    let scenes: Option<SceneRequest> = if idle && s.dialogue.page == .Conversation { scene_request(s, route) } else { .None }
+    let choosing = idle && s.dialogue.page == .Conversation && web_choice(s, route)
+    let included = remote && !choosing && !(route is .DraftSkill) && scenes.is_none() && name_approval(s).is_some()
+    let visual = idle && s.dialogue.page == .Conversation && visual_request(route, s.question.value)
+    let animation: Option<AnimationBrief> = if scenes.is_none() && idle && s.dialogue.page == .Conversation { animation_request(s, route) } else { .None }
+    let attached = s.dialogue.page == .Conversation && s.dialogue.reference.is_some()
+    let layout = geometry(s, v.width(), v.height())
+    let width = layout.agent.size-46.0
+    let rows = draft_rows(mut v, s.question.value, width-4.0)
+    let height = if s.workspace.dock == .Above { layout.viewer_height } else { v.height()-titlebar_height()-TOOLBAR_HEIGHT }
+    let compact = height < 450.0
+    let extra = 0.0f32
+    if !compact {
+        if remote && route is .Skill { .. } { extra += 32.0 }
+        if visual || animation.is_some() { extra += if width < 260.0 { 64.0 } else { 48.0 } }
+        if scenes.is_some() { extra += if width < 260.0 { 80.0 } else { 49.0 } }
+        if choosing { extra += if width < 260.0 { 112.0 } else { 68.0 } }
+        if !choosing && !route_label(route, s.question.value).is_empty() && idle && !remote { extra += if width < 260.0 { 35.0 } else { 19.0 } }
+    }
+    if included { extra += 19.0 }
+    if confirming { extra += if s.model.len() > 32 { 54.0 } else { 24.0 } }
+    let reconnect = idle && s.dialogue.page == .Conversation && missing_model(s)
+    if reconnect { extra += 28.0 }
+    if remote { extra += 30.0 }
+    // Reserve space for the header and at least two lines of the chat.
+    // Keep one editable row even with a reference and remote disclosure.
+    let base = (if attached { 153.0 } else { 107.0 })+extra
+    let budget = height-if compact { 88.0 } else { 104.0 }
+    let max_rows = std.num.clamp((budget-base)/21.0, 1.0, if height < 600.0 { 4.0 } else { 7.0 }).to_u64()
+    let visible = std.num.min(max_rows, std.num.max(rows.len(), if compact { 1u64 } else { 4u64 }))
+    let wanted = base+visible.to_f32()*21.0
+    v.scroll("composer", ui.Box { h: fixed(std.num.min(wanted, budget)),
+        pad: ui.Insets { left: 12.0, top: 6.0, right: 12.0, bottom: 12.0 } }) { mut v =>
+        v.col("box", ui.Box { min_h: wanted-18.0, pad: ui.Insets.all(11.0), style: paint(mut v, s, 0xf1f3f7, 11.0, OUTLINE) }) { mut v =>
+            if attached && s.dialogue.reference is .Some(id) {
+                reference_chip(mut v, s, id)
+                v.rect("after-chip", ui.Box { h: fixed(6.0) })
+            }
+            question_field(mut v, s, rows, visible, attached)
+            if s.dialogue.page == .Conversation && idle {
+                if !compact { composer_notices(mut v, s, route, choosing, remote, scenes, animation) }
+                if remote { sharing_button(mut v, s, included, scenes.is_some(), choosing) }
+                if reconnect {
+                    let local = s.provider_tab == .Ollama
+                    let title = if !local { "${provider_name(s.provider_tab)} unavailable · Reconnect" }
+                        else if s.model.is_empty() { "Ollama unavailable · Retry" } else { "Model unavailable · Retry" }
+                    let retry = if local { Action.RetryModels } else { Action.Setup { event: .Agent } }
+                    let caption = if width < 240.0 && !local { "Reconnect ${provider_name(s.provider_tab)}" } else { title.clone() }
+                    button(mut v, s, "reconnect", title, "RefreshCw", move retry, std.num.min(width, 228.0), 28.0, caption, TRANSPARENT, TRANSPARENT, 14.0, chat_ready(s))
+                }
+            }
             v.rect("space", ui.Box { h: .Fill })
-            v.row("actions", ui.Box { gap: 6.0, align: .Center }) { mut v =>
-                button(mut v, s, "back", "Timeline tools", "", .Panel { panel: .Agent }, 101.0, 32.0, "Timeline tools", WHITE, LINE)
-                v.rect("space", ui.Box { w: .Fill })
-                if idle {
-                    button(mut v, s, "ask", "Ask OpenClaw", "ArrowUp", .Ask, 112.0, 32.0, "Ask OpenClaw", SELECTED, OUTLINE, 14.0,
-                        !s.question.trim().is_empty() && s.storage == .Idle)
+            if s.dialogue.page == .Conversation && idle {
+                let retry = route is .Failed && s.worker == .Running
+                let labels = width >= 255.0 && !retry
+                let asset = width >= 300.0 && !retry
+                v.row("inspect", ui.Box { align: .Center, gap: 4.0, h: fixed(28.0) }) { mut v =>
+                    button(mut v, s, "context", "Timeline context", "ListVideo", .InspectContext,
+                        if labels { 124.0 } else { 28.0 }, 28.0, if labels { "Timeline context" } else { "" },
+                        TRANSPARENT, TRANSPARENT, 15.0, chat_ready(s))
+                    button(mut v, s, "prompts", "Prompts", "TextQuote", .Prompts { event: .Open },
+                        if labels { 82.0 } else { 28.0 }, 28.0, if labels { "Prompts" } else { "" },
+                        TRANSPARENT, TRANSPARENT, 15.0, chat_ready(s))
+                    button(mut v, s, "asset", "Add asset", "Paperclip", .Reference { event: .Open },
+                        if asset { 86.0 } else { 28.0 }, 28.0, if asset { "Add asset" } else { "" },
+                        TRANSPARENT, TRANSPARENT, 15.0, chat_ready(s))
+                    if retry {
+                        button(mut v, s, "retry", "Retry loading skills", "RefreshCw", .RetrySkills, 72.0, 28.0, "Retry", WHITE, LINE)
+                    }
+                }
+                v.rect("after-tools", ui.Box { h: fixed(6.5) })
+            }
+            if confirming {
+                v.text_box("destination", "Send to ${model_destination(s.model)}?", .Fill, .Hug,
+                    v.style(ui.Style { font: face(12.0, 1), color: ink(s, TEXT) }))
+            }
+            v.row("actions", ui.Box { h: fixed(32.0), gap: 8.0, align: .Center }) { mut v =>
+                if confirming {
+                    button(mut v, s, "cancel", "Cancel", "", .Sharing { event: .Cancel }, 76.0, 32.0, "Cancel", WHITE, LINE)
+                    v.rect("space", ui.Box { w: .Fill })
+                    button(mut v, s, "send", "Send once", "ArrowUp", .Sharing { event: .Send }, 110.0, 32.0, "Send once", SELECTED, OUTLINE, 14.0, can_submit(s, route))
+                    return
+                }
+                if s.dialogue.page == .Conversation { composer_model(mut v, s) }
+                if s.dialogue.page == .History {
+                    button(mut v, s, "return", "Back to chat", "", .ChatHistory, 100.0, 32.0, "Back to chat", SELECTED, OUTLINE, 14.0, chat_ready(s))
+                } else if idle {
+                    let caption = match route {
+                        .Web { .. } => "Run web request in OpenShell",
+                        .Inspection => "Inspect clip",
+                        .Credit { .. } => "Review title change",
+                        .Transcript { .. } => "Find speech",
+                        .Opening { .. } => "Local opening hold",
+                        .Insert => "Local asset",
+                        .Pauses => "Find pauses",
+                        .Audio { .. } => "Review audio",
+                        .Trim | .Correct { .. } => "Local trim",
+                        .ReviewCuts => "Review cuts",
+                        .Skill { .. } | .Unknown => "Use skill",
+                        .DraftSkill => "Draft a skill for review",
+                        _ => "Ask OpenClaw",
+                    }
+                    if remote && s.sharing is .Ready { prefs } {
+                        caption = if prefs.direct && !choosing { "Send request" } else { "Review request" }
+                    } else if choosing {
+                        caption = "Ask the model to choose a web action"
+                    } else if scenes is .Some(request) {
+                        caption = match request.mode {
+                            .Plan => "Plan storyboard", .Preview => "Preview scenes",
+                            .Append => "Render and append scenes", .Replace => "Render and replace timeline",
+                        }
+                    } else if animation.is_some() { caption = "Preview animation" }
+                    composer_send(mut v, s, caption, can_submit(s, route))
                 } else {
-                    button(mut v, s, "cancel", "Cancel question", "", .CancelQuestion, 80.0, 32.0, "Cancel", WHITE, OUTLINE)
+                    let stopping = s.chat is .Cancelling { .. } || (s.chat is .Web { turn } && turn.phase is .Stopping { .. } | .Saving { .. })
+                    let title = if stopping { "Stopping request" } else { "Stop request" }
+                    composer_send(mut v, s, title, !stopping)
                 }
             }
         }
     }
 }
 
+priv fn completed_question(mut s: Editor, text: str) {
+    act(mut s, .Question { text: text.clone() })
+    act(mut s, .Ask)
+    let .Queued { id, revision, .. } = s.chat else { assert false; return }
+    s.chat = .Waiting { id, revision, since: 0 }
+    received(mut s, id, r#"{"answer":"Four seconds.","edits":[]}"#)
+}
+
+priv fn test_catalog(items: Vec<std.json.Value>) -> SkillCatalog {
+    SkillCatalog { stamp: skill_stamp("project", items), items: items.clone() }
+}
+
+priv fn loaded_skills(items: Vec<std.json.Value>) -> ComposerSkills {
+    .Ready { catalog: test_catalog(items) }
+}
+
+test "OpenClaw keeps the previous answer and restores a stopped follow-up as a draft" {
+    let .Some(s) = example() else { assert false; return }
+    s.model = "local"
+    s.composer = loaded_skills([])
+    act(mut s, .Question { text: "How long is this?" })
+    act(mut s, .Ask)
+    s.chat = .Waiting { id: 1, revision: 1, since: 0 }
+    received(mut s, 1, r#"{"answer":"Four seconds.","edits":[]}"#)
+    act(mut s, .Question { text: "Where is the first cut?" })
+    act(mut s, .Ask)
+    act(mut s, .NewChat)
+    act(mut s, .Ask)
+    assert s.chat is .Queued { id: 2, .. }
+    act(mut s, .CancelQuestion)
+    assert s.chat is .Idle && s.question.value == "Where is the first cut?"
+    assert s.dialogue.turns.len() == 1
+    assert s.dialogue.turns[0].question == "How long is this?"
+    assert s.dialogue.turns[0].result is .Some(.Answer { text: "Four seconds.", kind: .Discussion })
+    act(mut s, .Ask)
+    s.chat = .Waiting { id: 3, revision: 1, since: 0 }
+    received(mut s, 3, "bad reply")
+    assert s.dialogue.turns[1].result is .Some(.Failed { reason: "Invalid OpenClaw reply" })
+    act(mut s, .Ask)
+    s.chat = .Waiting { id: 4, revision: 1, since: 20 }
+    expire_question(mut s, 185019)
+    assert s.chat is .Waiting { id: 4, .. }
+    expire_question(mut s, 185020)
+    received(mut s, 4, r#"{"answer":"Too late","edits":[]}"#)
+    assert s.chat is .Cancelling { id: 4, local: false } && s.dialogue.turns.len() == 3
+    assert s.dialogue.turns[2].result is .Some(.Failed { reason: "OpenClaw timed out." })
+}
+
+test "OpenClaw freezes the submitted request and sends only previewed discussion from this chat" {
+    let .Some(doc) = document(r#"{"version":1,"name":"Demo","assets":[{"id":"source","kind":"video","frames":120,"audio":true}],"clips":[{"id":"clip","asset":"source","frames":120,"fade":false}],"notes":[],"markers":[],"portrait":false}"#) else { assert false; return }
+    let .Some(p) = project(doc) else { assert false; return }
+    let s = Editor { project: move p, model: "local", composer: loaded_skills([]) }
+    act(mut s, .Question { text: "Private prompt" })
+    act(mut s, .Ask)
+    s.chat = .Waiting { id: 1, revision: 1, since: 0 }
+    received(mut s, 1, r#"{"answer":"Private answer","edits":[]}"#)
+    act(mut s, .Select { index: 0 })
+    act(mut s, .Seek { frame: 24 })
+    act(mut s, .Question { text: "  Which clip is here? " })
+    act(mut s, .Ask)
+    act(mut s, .ClearSelection { frame: 7 })
+    s.question.set("Private draft")
+    let .Some(request) = queued_question(s, doc) else { assert false; return }
+    assert request.question == "Which clip is here?" && request.frame == 24
+    assert request.selected is .Some("clip") && request.batch == ["clip"]
+    assert request.memory is .Some(m) && m.conversation.len() == 1 && m.conversation[0].user == "Private prompt" && m.conversation[0].assistant == "Private answer"
+    assert !std.json.encode(request).contains("Private draft") && !state(s).contains("Private")
+    assert !std.json.encode(snapshot_document(s, doc)).contains("Private")
+    s.chat = .Waiting { id: 2, revision: 1, since: 0 }
+    received(mut s, 2, r#"{"answer":"Overview","edits":[]}"#)
+    assert s.question.value == "Private draft"
+    act(mut s, .Ask)
+    s.rev += 1
+    assert queued_question(s, doc).is_none()
+}
+
+test "OpenClaw keeps scan notices on their turn and evicts only whole conversations and turns" {
+    let .Some(s) = example() else { assert false; return }
+    s.model = "local"
+    s.composer = loaded_skills([])
+    act(mut s, .Question { text: "Find pauses" })
+    act(mut s, .Ask)
+    s.chat = .Waiting { id: 1, revision: 1, since: 0 }
+    received(mut s, 1, r#"{"answer":"Finding pauses locally.","edits":[],"pauseScan":{"clipIds":["clip"],"includeEdges":false}}"#)
+    assert scanning(s)
+    act(mut s, .NewChat)
+    act(mut s, .CancelScan)
+    act(mut s, .Question { text: "Find silent gaps" })
+    act(mut s, .Ask)
+    assert s.dialogue.turns[0].notices.contains("Pause scan cancelled") && s.messages.is_empty()
+    act(mut s, .CancelQuestion)
+    for i in 0..MAX_TURNS {
+        completed_question(mut s, "Duration $i")
+    }
+    act(mut s, .Question { text: "A stopped question" })
+    act(mut s, .Ask)
+    act(mut s, .CancelQuestion)
+    assert s.dialogue.turns.len() == MAX_TURNS && s.dialogue.turns[0].id == 3
+    for i in 0..MAX_PREVIOUS_CHATS+1 {
+        act(mut s, .NewChat)
+        completed_question(mut s, "Question $i")
+    }
+    assert s.dialogue.previous.len() == MAX_PREVIOUS_CHATS && s.dialogue.previous[0][0].question == "Question 0"
+    assert s.rev == 1 && s.past.is_empty()
+}
+
 test "OpenClaw answers cannot apply edits, overwrite a newer cut or revive a cancelled request" {
     let .Some(s) = example() else { assert false; return }
-    s.question = "Split at frame 45"
+    s.question.set("Split at frame 45")
     act(mut s, .Ask)
     assert s.chat is .Idle
     s.model = "local"
+    s.composer = loaded_skills([])
     act(mut s, .Ask)
     assert s.chat is .Queued { id: 1, .. }
     let raw = r#"{"answer":"Review this split.","edits":[{"op":"split","id":"clip","at":45}]}"#
@@ -183,37 +1269,202 @@ test "OpenClaw answers cannot apply edits, overwrite a newer cut or revive a can
     act(mut s, .CancelQuestion)
     received(mut s, 1, raw)
     assert s.chat is .Cancelling { .. } && s.review is .Idle
+    act(mut s, .NewChat)
+    assert s.dialogue.turns.is_empty()
+    s.chat = .Idle
+    act(mut s, .Ask)
     s.chat = .Waiting { id: 2, revision: 1, since: 0 }
     received(mut s, 1, raw)
     assert s.chat is .Waiting { id: 2, .. }
     s.rev += 1
     received(mut s, 2, raw)
     assert s.chat is .Idle && s.review is .Idle
+    assert s.dialogue.turns[0].result is .Some(.Failed { .. })
+    act(mut s, .Ask)
     s.chat = .Waiting { id: 3, revision: 2, since: 0 }
     received(mut s, 3, raw)
-    assert s.review is .Pending { .. } && s.rev == 2 && s.project.cut.clips.len() == 1
+    act(mut s, .NewChat)
+    assert s.dialogue.turns.len() == 2
+    assert s.review is .Pending { origin: "OpenClaw", .. } && s.rev == 2 && s.project.cut.clips.len() == 1
     act(mut s, .Decide { approve: true })
     assert s.rev == 3 && s.project.cut.clips[0].frames == 45
+    act(mut s, .NewChat)
+    act(mut s, .ChatHistory)
+    act(mut s, .OpenChat { id: 2 })
+    assert s.dialogue.turns.len() == 2 && s.review is .Idle && s.rev == 3
+    act(mut s, .Undo)
+    assert s.project.cut.clips.len() == 1 && s.dialogue.turns.len() == 2
 }
 
-test "native composer sends only an explicit click and the cancel button stops the pending turn" {
+priv fn press_send(mut scene: ui.Scene<Action>, mut s: Editor) {
+    let box = ui.Id.root().child("workspace").child("editor").child("workspace").child("agent").child("composer").child("box")
+    let key = if s.chat is .Idle { "ask" } else { "cancel" }
+    let .Some(r) = scene.rect_of(box.child("actions").child(key)) else { assert false; return }
+    click(mut scene, mut s, r.x+r.w/2.0, r.y+r.h/2.0)
+}
+
+test "native composer sends on click and Stop request stops the pending turn" {
     let .Some(s) = example() else { assert false; return }
     s.panel = .Chat
     s.model = "local"
+    s.composer = loaded_skills([])
     let scene = ui.Scene.open<Action>(2048, 1400.0, 900.0)
     scene.prefer(.Instant)
     let sh = ui.FakeShell {}
     let _ = scene.step_with(s, mut sh, ui.OutlineText {}, screen)
-    click(mut scene, mut s, 1310.0, 861.0)
+    press_send(mut scene, mut s)
     assert s.chat is .Idle
     act(mut s, .Question { text: "How long is the cut?" })
     scene.invalidate()
     let _ = scene.step_with(s, mut sh, ui.OutlineText {}, screen)
-    click(mut scene, mut s, 1310.0, 861.0)
+    press_send(mut scene, mut s)
     assert s.chat is .Queued { id: 1, .. }
     s.chat = .Waiting { id: 1, revision: 1, since: 0 }
     scene.invalidate()
     let _ = scene.step_with(s, mut sh, ui.OutlineText {}, screen)
-    click(mut scene, mut s, 1340.0, 861.0)
-    assert s.chat is .Cancelling { id: 1 } && s.rev == 1
+    press_send(mut scene, mut s)
+    assert s.chat is .Cancelling { id: 1, local: false } && s.rev == 1
+}
+
+test "the offline chat composer distinguishes local pause commands from model questions" {
+    let .Some(s) = example() else { assert false; return }
+    s.panel = .Agent
+    let scene = ui.Scene.open<Action>(2048, 1400.0, 900.0)
+    scene.prefer(.Instant)
+    let sh = ui.FakeShell {}
+    let _ = scene.step_with(s, mut sh, ui.OutlineText {}, screen)
+    let .Some(entry) = scene.rect_of(chat_details_id().child("Back to chat").child("hit")) else { assert false; return }
+    click(mut scene, mut s, entry.x+5.0, entry.y+5.0)
+    assert s.panel == .Chat
+    act(mut s, .Question { text: "Summarize the cut" })
+    scene.invalidate()
+    let _ = scene.step_with(s, mut sh, ui.OutlineText {}, screen)
+    press_send(mut scene, mut s)
+    assert s.chat is .Idle
+    act(mut s, .Question { text: "Find pauses" })
+    scene.invalidate()
+    let _ = scene.step_with(s, mut sh, ui.OutlineText {}, screen)
+    press_send(mut scene, mut s)
+    assert s.chat is .Queued { id: 1, .. }
+}
+
+test "native chat shows both turns and reopens them through New chat and History" {
+    let .Some(s) = example() else { assert false; return }
+    s.panel = .Chat
+    s.model = "local"
+    s.composer = loaded_skills([])
+    act(mut s, .Question { text: "How long is this?" })
+    act(mut s, .Ask)
+    s.chat = .Waiting { id: 1, revision: 1, since: 0 }
+    received(mut s, 1, r#"{"answer":"Four seconds.","edits":[]}"#)
+    act(mut s, .Question { text: "What is the duration?" })
+    act(mut s, .Ask)
+    let scene = ui.Scene.open<Action>(2048, 1400.0, 900.0)
+    scene.prefer(.Instant)
+    let sh = ui.FakeShell {}
+    let details = chat_details_id()
+    let new = agent_id(.Right).child("head").child("chats").child("new").child("hit")
+    let _ = scene.step_with(s, mut sh, ui.OutlineText {}, screen)
+    assert scene.rect_of(new).is_none()
+    assert scene.rect_of(details.child("turn-1").child("answer")).is_some()
+    assert scene.rect_of(details.child("turn-2").child("question")).is_some()
+    act(mut s, .CancelQuestion)
+    scene.invalidate()
+    let _ = scene.step_with(s, mut sh, ui.OutlineText {}, screen)
+    let .Some(create) = scene.rect_of(new) else { assert false; return }
+    click(mut scene, mut s, create.x+5.0, create.y+5.0)
+    assert s.dialogue.turns.is_empty() && s.question.value.is_empty() && s.sequence == 2
+    let _ = scene.step_with(s, mut sh, ui.OutlineText {}, screen)
+    assert scene.rect_of(details.child("turn-1")).is_none()
+    let .Some(history) = scene.rect_of(agent_id(.Right).child("head").child("chats").child("history").child("hit")) else { assert false; return }
+    click(mut scene, mut s, history.x+5.0, history.y+5.0)
+    assert s.dialogue.page == .History
+    act(mut s, .OpenChat { id: 404 })
+    assert s.dialogue.page == .History && s.dialogue.turns.is_empty()
+    let _ = scene.step_with(s, mut sh, ui.OutlineText {}, screen)
+    let .Some(open) = scene.rect_of(details.child("chat-1").child("open").child("hit")) else { assert false; return }
+    click(mut scene, mut s, open.x+5.0, open.y+5.0)
+    assert s.dialogue.page == .Conversation && s.dialogue.turns.len() == 1
+    assert s.dialogue.turns[0].result is .Some(.Answer { .. }) && s.chat is .Idle
+    act(mut s, .Question { text: "What comes first?" })
+    act(mut s, .Ask)
+    assert s.chat is .Queued { id: 3, .. }
+}
+
+test "native chat returns to the end of long conversations after hiding the panel" {
+    let .Some(s) = example() else { assert false; return }
+    s.panel = .Chat
+    s.model = "local"
+    s.composer = loaded_skills([])
+    let answer = std.text.repeat("A long answer. ", 260)
+    for i in 0..MAX_TURNS {
+        act(mut s, .Question { text: "Question $i" })
+        act(mut s, .Ask)
+        s.chat = .Waiting { id: i+1, revision: 1, since: 0 }
+        received(mut s, i+1, "{\"answer\":\"$answer\",\"edits\":[]}")
+    }
+    act(mut s, .Question { text: "What comes next?" })
+    act(mut s, .Sidebar { left: false })
+    act(mut s, .Sidebar { left: false })
+    assert s.question.value == "What comes next?" && s.dialogue.turns.len() == MAX_TURNS
+    let scene = ui.Scene.open<Action>(2048, 1400.0, 900.0)
+    let sh = ui.FakeShell {}
+    let _ = scene.step_with(s, mut sh, ui.OutlineText {}, screen)
+    let details = chat_details_id()
+    assert follow_chat(mut scene, mut s)
+    scene.invalidate()
+    let _ = scene.step_with(s, mut sh, ui.OutlineText {}, screen)
+    let .Some(viewport) = scene.rect_of(details) else { assert false; return }
+    let .Some(latest) = scene.rect_of(details.child("turn-$MAX_TURNS").child("answer")) else { assert false; return }
+    let .Some(first) = scene.rect_of(details.child("turn-1").child("answer")) else { assert false; return }
+    assert first.y < latest.y && latest.y+latest.h > viewport.y && latest.y+latest.h <= viewport.y+viewport.h+1.0
+}
+
+test "explicit pause commands are local and keep the supported target grammar narrow" {
+    assert pauses_intent("Find pauses").is_some()
+    assert pauses_intent("Could you cut out all the pauses across the whole timeline?") == .Some(.Timeline)
+    assert pauses_intent("Please review the silent gaps in the selected video clips.") == .Some(.Selection)
+    assert pauses_intent("Please find all internal pauses in the selected video clip") == .Some(.Selection)
+    assert pauses_intent("Remove interior pauses from the video clip at the playhead") == .Some(.Playhead)
+    assert pauses_intent("Review pauses in this video") == .Some(.Default)
+    assert pauses_intent("How long are the pauses?").is_none()
+    assert pauses_intent("Find quiet gaps across the entire timeline").is_none()
+    assert pauses_intent("Find pauses in Overview") == .None
+    assert pauses_intent("Find pauses in Café").is_none()
+    assert pauses_intent("Find pauses in the clip at the playhead") == .None
+    assert pauses_intent("Do not find pauses").is_none()
+}
+
+test "native local pause routing uses the frozen playhead, selection and linked video targets" {
+    let .Some(doc) = document(r#"{"version":1,"name":"Demo","assets":[{"id":"source","kind":"video","frames":120,"audio":true},{"id":"audio","kind":"audio","frames":120,"audio":true,"extractedFrom":{"asset":"source","stream":0}},{"id":"source2","kind":"video","frames":120,"audio":false}],"clips":[{"id":"title","card":"Title","frames":30,"fade":false},{"id":"video-a","asset":"source","frames":120,"fade":false,"muted":true},{"id":"audio-a","asset":"audio","track":"clipAudio","linkedTo":"video-a","frames":120,"fade":false},{"id":"video-b","asset":"source2","frames":120,"fade":false}],"notes":[],"markers":[],"portrait":false}"#) else { assert false; return }
+    let .Some(p) = project(doc.clone()) else { assert false; return }
+    assert pause_targets(p.clone(), .Some("audio-a"), ["audio-a"], 8, .Default) == ["video-a"]
+    assert pause_targets(p.clone(), .Some("audio-a"), ["audio-a"], 8, .Selection) == ["video-a"]
+    assert pause_targets(p.clone(), .Some("video-a"), ["video-a", "video-b"], 8, .Selection) == ["video-a", "video-b"]
+    assert pause_targets(p.clone(), .None, [], 8, .Selection).is_empty()
+    assert pause_targets(p, .None, ["video-b"], 8, .Selection).is_empty()
+    assert pause_targets(p, .Some("video-a"), ["video-b"], 8, .Selection) == ["video-a"]
+    assert pause_targets(p.clone(), .Some("audio-a"), ["audio-a"], 160, .Playhead) == ["video-b"]
+    assert pause_targets(p, .Some("audio-a"), ["audio-a"], 8, .Timeline) == ["video-a", "video-b"]
+    let request = Question { revision: 1, question: "Find pauses", frame: 8, selected: .Some("audio-a"), batch: ["audio-a"], project: doc.clone() }
+    let .Some(raw) = local_pause_reply(request) else { assert false; return }
+    assert raw.contains("Finding pauses locally") && raw.contains("video-a") && !raw.contains("audio-a")
+
+    let .Some(project_for_turn) = project(doc.clone()) else { assert false; return }
+    let s = Editor { project: move project_for_turn }
+    act(mut s, .Select { index: 2 })
+    act(mut s, .Question { text: "Find pauses in this video clip" })
+    act(mut s, .Ask)
+    let .Some(queued) = queued_question(s, doc) else { assert false; return }
+    assert finish_local_pause(mut s, queued, 1, s.rev, 0)
+    assert s.chat is .Idle && s.work is .Queued { call: Call { name: "review_cuts", .. }, .. }
+    assert s.dialogue.turns[0].result is .Some(.Answer { text: "Finding pauses locally.", kind: .Operation })
+    assert turn_label(s.dialogue.turns[0].source) == "Local pause scan"
+
+    let .Some(no_model) = example() else { assert false; return }
+    no_model.composer = loaded_skills([])
+    act(mut no_model, .Question { text: "Summarize the cut" })
+    act(mut no_model, .Ask)
+    assert no_model.chat is .Idle && no_model.dialogue.turns.is_empty()
+    assert no_model.status.contains("Find pauses works locally")
 }

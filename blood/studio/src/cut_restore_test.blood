@@ -1,0 +1,79 @@
+namespace studio
+
+test "timeline join offers Undo restore when the last cut disappears" {
+    let .Some(s) = example() else { assert false; return }
+    s.project.cut.clips[0].offset = 10
+    s.project.cut.clips[0].frames = 110
+    let scene = ui.Scene.open<Action>(4096, 1050.0, 700.0)
+    scene.prefer(.Instant)
+    let sh = ui.FakeShell {}
+    let before = std.json.encode(s.project.cut)
+    setup_click(mut scene, mut s, timeline_bar().child("review").child("hit"))
+    setup_click(mut scene, mut s, cut_actions().child("restore").child("hit"))
+    assert boundaries(s).is_empty() && s.rev == 2 && s.past.len() == 1
+    let _ = scene.step_with(s, mut sh, ui.OutlineText {}, screen)
+    let undo = cuts_paper().child("restored").child("undo").child("hit")
+    assert scene.rect_of(undo).is_some() && scene.a11y.speak(undo).contains("Undo restore")
+    assert scene.focused() == undo
+    scene.input_with(mut s, .Key { key: .Enter }, screen, handle)
+    let _ = scene.step_with(s, mut sh, ui.OutlineText {}, screen)
+    assert scene.focused() == cut_play() && scene.rect_of(undo).is_none()
+    assert s.rev == 3 && s.past.is_empty() && s.future.len() == 1 && std.json.encode(s.project.cut) == before
+}
+
+test "timeline join Undo restore restores the source edge, mark, position and order" {
+    let .Some(s) = trimmed_example() else { assert false; return }
+    let scene = ui.Scene.open<Action>(4096, 900.0, 642.0)
+    scene.prefer(.Instant)
+    let sh = ui.FakeShell {}
+    setup_click(mut scene, mut s, timeline_bar().child("review").child("hit"))
+    act(mut s, join_event(s, .Order))
+    let original = boundaries(s)[0]
+    assert original.skipped == 30 && original.position == 1
+    let key = original.key.clone()
+    act(mut s, join_event(s, .Mark))
+    act(mut s, join_event(s, .Restore))
+    assert s.frame == 80 && boundaries(s).len() == 1 && s.joins.sequence == .Manual
+    assert s.joins.restoration is .Restored { revision: 2, frames: 30, at: 80, .. }
+    act(mut s, join_event(s, .Order))
+    let undo = cut_actions().child("restored").child("undo").child("hit")
+    scene.invalidate()
+    let _ = scene.step_with(s, mut sh, ui.OutlineText {}, screen)
+    let .Some(row) = scene.rect_of(cut_queue_id().child("list")) else { assert false; return }
+    assert row.h >= 30.0
+    setup_click(mut scene, mut s, undo)
+    assert s.frame == 79 && s.rev == 3 && s.joins.order == .Longest
+    assert s.joins.current == .Some(key.clone()) && boundaries(s)[0].reviewed
+    assert s.joins.restoration is .Reviewing && s.audition is .PausedCut { frame: 20, .. }
+    act(mut s, .UndoRestore { revision: 2 })
+    assert s.rev == 3 && s.future.len() == 1
+    act(mut s, .Redo)
+    assert s.rev == 4 && duration(s) == 110 && s.joins.restoration is .Reviewing
+}
+
+test "timeline join Undo restore cannot undo a later edit or cross a review session" {
+    let .Some(s) = trimmed_example() else { assert false; return }
+    act(mut s, .Tool { tool: .Cuts })
+    act(mut s, join_event(s, .Restore))
+    let old = Action.UndoRestore { revision: s.rev }
+    assert s.rev == 2 && boundaries(s).len() == 1
+    act(mut s, join_event(s, .Restore))
+    act(mut s, move old)
+    assert s.rev == 3 && s.past.len() == 2 && boundaries(s).is_empty()
+    s.storage = .Picking
+    act(mut s, .UndoRestore { revision: 3 })
+    assert s.rev == 3 && s.past.len() == 2
+    s.storage = .Idle
+    act(mut s, .UndoRestore { revision: 3 })
+    assert s.rev == 4 && s.past.len() == 1
+    act(mut s, .UndoRestore { revision: 4 })
+    assert s.rev == 4
+    act(mut s, .Undo)
+    act(mut s, join_event(s, .Restore))
+    let stale = Action.UndoRestore { revision: s.rev }
+    let revision = s.rev
+    act(mut s, .Dismiss)
+    act(mut s, .Tool { tool: .Cuts })
+    act(mut s, move stale)
+    assert s.rev == revision && s.joins.restoration is .Reviewing && s.past.len() == 1
+}

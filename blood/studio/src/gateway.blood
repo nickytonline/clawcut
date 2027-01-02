@@ -1,0 +1,248 @@
+namespace studio
+
+// The guest bridge already frames HTTP requests on its private stdio. No
+// listening socket on the host. Each turn discovers tools, requests exactly
+// one decision, optionally consumes one matching call, then acknowledges it.
+priv enum Relay {
+    Discover
+    AwaitModel
+    Authorized { decision: Decision }
+    Called { step: AgentStep }
+    Finishing { step: AgentStep }
+}
+
+priv struct GatewayKeys { model: str, media: str }
+priv struct Gateway { root: str, home: str, child: std.sys.IoChild, keys: GatewayKeys, buffer: std.bytes.Bytes }
+
+priv fn gateway_setup(keys: GatewayKeys) -> str {
+    let template = r#"{"port":18291,"skills":[],"config":{
+        "agents":{"defaults":{"workspace":"/sandbox","skipBootstrap":true,"model":{"primary":"clawcut/edit"}}},
+        "browser":{"enabled":false},"cron":{"enabled":false},"discovery":{"mdns":{"mode":"off"}},
+        "mcp":{"servers":{"media":{"url":"http://127.0.0.1:18291/mcp","transport":"streamable-http","requestTimeoutMs":90000,"headers":{"Authorization":"Bearer MEDIA_TOKEN"}}}},
+        "tools":{"allow":TOOL_NAMES,"toolSearch":false},"plugins":{"enabled":false,"slots":{"memory":"none"}},"update":{"checkOnStart":false},
+        "models":{"catalogRefresh":{"enabled":false},"providers":{"clawcut":{"baseUrl":"http://127.0.0.1:18291/v1","api":"openai-completions","apiKey":"MODEL_TOKEN","models":[{"id":"edit","name":"Clawcut","contextWindow":32768,"maxTokens":2048}]}}}}}"#
+    template.replace("\n", "").replace("TOOL_NAMES", AGENT_TOOLS).replace("MEDIA_TOKEN", keys.media).replace("MODEL_TOKEN", keys.model)
+}
+
+priv fn gateway_tools() -> str {
+    let items = r#"[{"name":"get_editor_state","description":"Check the current edit","inputSchema":{"type":"object","properties":{},"additionalProperties":false}},
+    {"name":"list_media","description":"List media metadata","inputSchema":{"type":"object","properties":{"offset":{"type":"integer","minimum":0}},"additionalProperties":false}},
+    {"name":"review_cuts","description":"Review quiet pauses locally","inputSchema":{"type":"object","properties":{"includeEdges":{"type":"boolean"}},"additionalProperties":false}},
+    {"name":"fetch_webpage","description":"Request a read of the page chosen in Clawcut","inputSchema":{"type":"object","properties":{},"additionalProperties":false}},
+    {"name":"discover_web_assets","description":"Request media discovery on the page chosen in Clawcut","inputSchema":{"type":"object","properties":{},"additionalProperties":false}},
+    {"name":"import_web_asset","description":"Request one download for review in Clawcut","inputSchema":{"type":"object","properties":{},"additionalProperties":false}},
+    {"name":"check_network_access","description":"Request a sandbox network check for the current question","inputSchema":{"type":"object","properties":{},"additionalProperties":false}},
+    {"name":"propose_clip_edit","description":"Preview a picture edit on the inspected clip in offline OpenShell","inputSchema":{"type":"object","properties":{"script":{"type":"string","minLength":1,"maxLength":10500}},"required":["script"],"additionalProperties":false}},
+    {"name":"propose_animation","description":"Preview an animation of the chosen still in offline OpenShell","inputSchema":ANIMATION_SCHEMA},
+    {"name":"propose_composition","description":"Render new scenes from a creative brief in offline OpenShell","inputSchema":SCENE_SCHEMA},
+    {"name":"propose_sequence","description":"Append an editable sequence after review","inputSchema":{"type":"object","properties":{"shots":SHOT_SCHEMA,"voiceId":ASSET_SCHEMA,"musicId":ASSET_SCHEMA},"required":["shots"],"additionalProperties":false}},
+    {"name":"propose_edits","description":"Propose timeline edits for review","inputSchema":{"type":"object","properties":{"edits":EDIT_SCHEMA},"required":["edits"],"additionalProperties":false}}]"#
+    items.replace("EDIT_SCHEMA", edits_schema(true)).replace("SHOT_SCHEMA", shots_schema(true)).replace("ASSET_SCHEMA", schema("shot", "asset"))
+        .replace("ANIMATION_SCHEMA", ANIMATION_SCHEMA).replace("SCENE_SCHEMA", SCENE_SCHEMA)
+}
+
+priv fn write_bridge(mut g: Gateway, line: str, end: u64) -> bool
+    needs { std.sys.Process, std.sys.Clock, std.os.Libc, PipeInput } {
+    let bytes = std.bytes.Bytes.new()
+    bytes.push_str(line)
+    bytes.push_str("\n")
+    let pos = 0u64
+    while pos < bytes.len() && owner_alive() && std.sys.Clock.now() < end {
+        let n = g.child.write_some(bytes.view_range(pos, bytes.len())) catch {
+            std.sys.IoError { kind, .. } => {
+                if kind != .WouldBlock { return false }
+                std.sys.Clock.sleep(std.time.millis(5))
+                continue
+            }
+        }
+        if n == 0 { return false }
+        pos += n
+    }
+    pos == bytes.len()
+}
+
+priv fn read_bridge(mut g: Gateway, end: u64) -> Option<std.json.Value>
+    needs { std.sys.Process, std.sys.Clock, std.os.Libc, PipeInput } {
+    let at = 0u64
+    while owner_alive() && std.sys.Clock.now() < end && g.buffer.len() <= 2097152 {
+        while at < g.buffer.len() {
+            if g.buffer.view_of()[at] == 10 {
+                let rest = std.bytes.Bytes.new()
+                rest.push_bytes(g.buffer.view_range(at+1, g.buffer.len()))
+                let line = std.bytes.Bytes.new()
+                line.push_bytes(g.buffer.view_range(0, at))
+                g.buffer = move rest
+                let packet = json(line.into_str() ?? return .None)
+                if !packet.is_object() || !unique_keys(packet) { return .None }
+                return .Some(move packet)
+            }
+            at += 1
+        }
+        let n = g.child.read_stdout_within(mut g.buffer, 100_000_000) catch {
+            std.sys.IoError { kind, .. } => { if kind == .TimedOut { continue }; return .None }
+        }
+        if n == 0 { return .None }
+    }
+    .None
+}
+
+priv fn bridge_reply(id: str, body: str, stream: bool = false, code: i64 = 200) -> str {
+    let kind = if stream { "text/event-stream" } else { "application/json" }
+    "{\"id\":${std.json.encode(id)},\"type\":\"$kind\",\"status\":$code,\"body\":${std.json.encode(body)}}"
+}
+
+priv fn gateway_rpc(mut phase: Relay, id: str, msg: std.json.Value) -> Option<str> {
+    if value(msg, "jsonrpc") != "2.0" || !unique_keys(msg) { return .None }
+    let method = value(msg, "method")
+    if method == "notifications/initialized" && (try msg.get("id")).is_err() { return .Some(bridge_reply(id, "", false, 202)) }
+    let rid = prop(msg, "id")
+    if rid.as_str().is_none() && rid.as_i64().is_none() { return .None }
+    let params = prop(msg, "params")
+    let modern = value(prop(params, "_meta"), "io.modelcontextprotocol/protocolVersion") == "2026-07-28"
+    let body = match method {
+        "server/discover" => r#"{"supportedVersions":["2026-07-28"],"capabilities":{"tools":{}},"_meta":{"io.modelcontextprotocol/serverInfo":{"name":"clawcut-media","version":"1.0.0"}}}"#,
+        "initialize" => {
+            let protocol = value(params, "protocolVersion")
+            let version = if protocol is "2024-11-05" | "2025-03-26" | "2025-06-18" | "2025-11-25" { protocol.clone() } else { "2025-11-25" }
+            "{\"protocolVersion\":\"$version\",\"capabilities\":{\"tools\":{}},\"serverInfo\":{\"name\":\"clawcut-media\",\"version\":\"1.0.0\"}}"
+        },
+        "ping" => "{}",
+        "tools/list" => {
+            if phase is .Discover { phase = .AwaitModel }
+            "{\"tools\":${gateway_tools()}}"
+        },
+        "tools/call" => {
+            let .Authorized { decision } = phase else { return .None }
+            if !shape(params, ["name", "arguments"], ["_meta"]) || decision.name != "media__${value(params, "name")}" ||
+                !same_policy(decision.args, prop(params, "arguments")) { return .None }
+            phase = .Called { step: decision.step.clone() }
+            r#"{"content":[{"type":"text","text":"Request checked."}]}"#
+        },
+        _ => return .None,
+    }
+    .Some(bridge_reply(id, success(rid.encode(), body, modern, modern && (method == "server/discover" || method == "tools/list"))))
+}
+
+priv fn offered_tools(request: std.json.Value) -> bool {
+    let .List { items } = prop(request, "tools") else { return false }
+    let required = std.json.decode<Vec<str>>(AGENT_TOOLS) ?? return false
+    for name in required {
+        let found = false
+        for i in 0..items.len() {
+            let t = items[i]
+            if value(prop(t, "function"), "name") == name { found = true; break }
+        }
+        if !found { return false }
+    }
+    true
+}
+
+priv fn completion(id: str, delta: str, tool: bool) -> str needs { std.sys.Random, std.sys.Clock } {
+    let uid = (std.Uuid.v4() ?? return "").text()
+    let prefix = "data: {\"id\":\"$uid\",\"model\":\"edit\",\"object\":\"chat.completion.chunk\",\"created\":${std.sys.Clock.now()/1000000000},\"choices\":[{\"index\":0,\"delta\":"
+    let finish = if tool { "tool_calls" } else { "stop" }
+    bridge_reply(id, "$prefix{\"role\":\"assistant\",$delta},\"finish_reason\":null}]}\n\n$prefix{},\"finish_reason\":\"$finish\"}]}\n\ndata: [DONE]\n\n", true)
+}
+
+priv fn relay_decision(mut phase: Relay, id: str, move choice: Option<Decision>) -> str needs { std.sys.Random, std.sys.Clock } {
+    if !(phase is .AwaitModel) { return "" }
+    let .Some(d) = move choice else {
+        phase = .Finishing { step: .Invalid }
+        return completion(id, r#""content":"Invalid decision.""#, false)
+    }
+    if d.name.is_empty() {
+        let .Finish { reply } = move d.step else { return "" }
+        let out = completion(id, "\"content\":${std.json.encode(reply)}", false)
+        phase = .Finishing { step: .Finish { reply } }
+        return out
+    }
+    let call = (std.Uuid.v4() ?? return "").text().replace("-", "")
+    let args = std.json.encode(d.args.encode())
+    let out = completion(id, "\"tool_calls\":[{\"index\":0,\"id\":\"call_$call\",\"type\":\"function\",\"function\":{\"name\":${std.json.encode(d.name)},\"arguments\":$args}}]", true)
+    phase = .Authorized { decision: move d }
+    out
+}
+
+priv fn authenticated(packet: std.json.Value, keys: GatewayKeys, turn: str) -> bool {
+    if !shape(packet, ["turn","path","body","id","auth"], []) || value(packet, "turn") != turn ||
+        (try std.Uuid.parse(value(packet, "id"))).is_err() { return false }
+    let body = value(packet, "body")
+    match value(packet, "path") {
+        "/mcp" => body.len() <= 32768 && value(packet, "auth") == "Bearer ${keys.media}",
+        "/v1/chat/completions" => body.len() <= 1000000 && value(packet, "auth") == "Bearer ${keys.model}",
+        _ => false,
+    }
+}
+
+priv struct Planning { p: Project, ctx: AgentContext, model: str, names: Option<NameApproval> }
+priv const DISCOVERED: str = r#"{"answer":"ready","edits":[]}"#
+
+priv fn gateway_turn(mut g: Gateway, plan: Option<Planning>, end: u64) -> Option<AgentStep>
+    needs { std.sys.Fs, std.sys.Env, std.sys.Net, std.sys.Random, std.sys.Process, std.sys.Clock, std.os.Libc, PipeInput } {
+    let turn = (std.Uuid.v4() ?? return .None).text()
+    if !write_bridge(mut g, "{\"turn\":\"$turn\"}", end) { return .None }
+    let phase = Relay.Discover
+    let seen = Set.new<str>()
+    while seen.len() < 64 {
+        let msg = read_bridge(mut g, end) ?? return .None
+        if value(msg, "turn") != turn { return .None }
+        if shape(msg, ["turn","content"], []) {
+            // Never take a decision or a proposal from untrusted gateway prose.
+            let .Finishing { step } = move phase else { return .None }
+            let text = value(msg, "content")
+            if text.is_empty() || (plan.is_none() && text.trim() != DISCOVERED) { return .None }
+            return .Some(move step)
+        }
+        let id = value(msg, "id")
+        if !authenticated(msg, g.keys, turn) || seen.contains(id) { return .None }
+        seen.insert(id.clone())
+        let request = json(value(msg, "body"))
+        if !request.is_object() || !unique_keys(request) { return .None }
+        let reply = if value(msg, "path") == "/mcp" {
+            gateway_rpc(mut phase, id, request) ?? return .None
+        } else if phase is .Called { step } {
+            phase = .Finishing { step: step.clone() }
+            completion(id, r#""content":"Request checked.""#, false)
+        } else {
+            if !(phase is .AwaitModel) || !offered_tools(request) { return .None }
+            let choice: Option<Decision> = if plan is .Some(job) {
+                let text = if provider_for(job.model) == .Ollama {
+                    let tags = ollama("", std.num.min(end, std.sys.Clock.now()+3_000_000_000)) ?? return .None
+                    if !installed_model(job.model, tags) { return .None }
+                    let output = ollama(model_body(job.ctx, job.model), end) ?? return .None
+                    let .List { items } = prop(output, "choices") else { return .None }
+                    if items.len() != 1 { return .None }
+                    value(prop(items[0], "message"), "content")
+                } else {
+                    if !approved_provider(g.root, g.home, job.model) || !names_current(g.root, g.home, job.names) { return .None }
+                    if job.model == API_CHOICE { api_infer(g.root, job.ctx, end) ?? return .None }
+                    else { subscription_infer(g.root, job.model, job.ctx, end) ?? return .None }
+                }
+                planner_decision(job.ctx, job.p, text, job.names.is_some(), provider_for(job.model) == .Ollama)
+            } else { .Some(Decision { name: "", args: .Null, step: .Finish { reply: DISCOVERED } }) }
+            relay_decision(mut phase, id, move choice)
+        }
+        if reply.is_empty() || !write_bridge(mut g, reply, end) { return .None }
+    }
+    .None
+}
+
+test "Gateway authorization is route and turn bound and consumes only one matching tool" {
+    let keys = GatewayKeys { model: "a", media: "b" }
+    let packet = json(r#"{"id":"be32cf72-9054-4ad4-86f0-0a7e768db78e","turn":"turn","path":"/mcp","auth":"Bearer b","body":"{}"}"#)
+    assert authenticated(packet, keys, "turn") && !authenticated(packet, keys, "prior")
+    put(mut packet, "path", string("/v1/chat/completions"))
+    assert !authenticated(packet, keys, "turn")
+    let phase = Relay.Discover
+    let call = json(r#"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"review_cuts","arguments":{"includeEdges":true}}}"#)
+    assert gateway_rpc(mut phase, "1", call).is_none()
+    assert gateway_rpc(mut phase, "2", json(r#"{"jsonrpc":"2.0","id":1,"method":"tools/list"}"#)).is_some()
+    assert phase is .AwaitModel
+    provide { std.sys.Random.Fixed, std.sys.Clock.Fixed } {
+        let d = Decision { name: "media__review_cuts", args: json(r#"{"includeEdges":true}"#), step: .Finish { reply: "review" } }
+        assert relay_decision(mut phase, "x", .Some(move d)).contains("[DONE]")
+    }
+    assert gateway_rpc(mut phase, "3", json(call.encode().replace("true", "false"))).is_none()
+    assert gateway_rpc(mut phase, "4", call).is_some()
+    assert phase is .Called { .. } && gateway_rpc(mut phase, "5", call).is_none()
+}

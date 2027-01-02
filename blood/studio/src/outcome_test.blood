@@ -1,0 +1,160 @@
+namespace studio
+
+priv fn outcome_sample() -> Option<Editor> {
+    let doc = trim_sample() ?? return .None
+    let p = project(doc) ?? return .None
+    let s = Editor { project: move p, composer: loaded_skills([]), panel: .Chat }
+    s.question.set("Cut Overview in half")
+    act(mut s, .Ask)
+    let q = queued_question(s, doc) ?? return .None
+    let .Some(.Reply { raw }) = resolve_request(std.json.encode(q), .Some(test_catalog([])), .Broker) else { return .None }
+    s.chat = .Waiting { id: 1, revision: s.rev, since: 0 }
+    received(mut s, 1, raw)
+    .Some(move s)
+}
+
+test "Agent outcome records applied, undone and redone proposals across chats without replaying the request" {
+    let .Some(s) = outcome_sample() else { assert false; return }
+    assert s.dialogue.turns[0].record is .Some(record) && record.outcome == .Pending && record.changes[0].contains("source frames 30–89")
+    act(mut s, .Decide { approve: true })
+    assert s.dialogue.turns[0].record is .Some(record) && record.outcome == .Applied
+    act(mut s, .NewChat)
+    act(mut s, .Edit { op: "portrait" })
+    act(mut s, .Undo)
+    assert s.dialogue.previous[0][0].record is .Some(record) && record.outcome == .Applied
+    act(mut s, .Undo)
+    assert s.dialogue.previous[0][0].record is .Some(record) && record.outcome == .Undone
+    act(mut s, .Redo)
+    assert s.dialogue.previous[0][0].record is .Some(record) && record.outcome == .Applied
+    assert s.dialogue.turns.is_empty() && !state(s).contains("Cut Overview in half")
+}
+
+test "Agent outcome cannot be claimed by a dismissed, stale or unrelated review" {
+    let .Some(s) = outcome_sample() else { assert false; return }
+    act(mut s, .Decide { approve: false })
+    assert s.dialogue.turns[0].record is .Some(record) && record.outcome == .Dismissed
+    let response = submit_tool(mut s, "propose_edits", r#"{"revision":1,"edits":[{"op":"trim","id":"video-a","offset":30,"frames":60}]}"#)
+    assert !response.error
+    act(mut s, .Decide { approve: true })
+    act(mut s, .Undo)
+    assert s.dialogue.turns[0].record is .Some(record) && record.outcome == .Dismissed
+    let .Some(stale) = outcome_sample() else { assert false; return }
+    stale.rev += 1
+    act(mut stale, .Decide { approve: true })
+    assert stale.dialogue.turns[0].record is .Some(record) && record.outcome == .Stale
+    assert transition_review(.Undone, .Apply) == .Undone && transition_review(.Dismissed, .Redo) == .Dismissed
+}
+
+priv fn local_followup(mut s: Editor, question: str) -> bool {
+    let .Some(doc) = trim_sample() else { return false }
+    s.question.set(question)
+    if route_label(draft_route(s), s.question.value) != "Local trim" { return false }
+    act(mut s, .Ask)
+    let .Queued { id, revision, .. } = s.chat else { return false }
+    let .Some(q) = queued_question(s, doc) else { return false }
+    let input = std.json.encode(q)
+    if q.priorTrim.is_some() {
+        assert !input.contains("Cut Overview in half")
+        assert resolve_request(input, .Some(test_catalog([]))).is_none()
+    }
+    let .Some(.Reply { raw }) = resolve_request(input, .Some(test_catalog([])), .Broker) else { return false }
+    s.chat = .Waiting { id, revision, since: 0 }
+    received(mut s, id, raw)
+    true
+}
+
+test "Agent outcome keeps duration corrections local within the bounds of the original clip" {
+    let .Some(s) = outcome_sample() else { assert false; return }
+    act(mut s, .Decide { approve: true })
+    assert s.project.cut.clips[0].frames == 60
+    s.selection = ["music"]
+    assert local_followup(mut s, "I mean 3 seconds")
+    assert s.review is .Pending { cut, preview: .Some(_), .. } && cut.clips[0].frames == 90 && cut.clips[0].offset == 30
+    assert s.project.cut.clips[0].frames == 60
+    act(mut s, .Decide { approve: true })
+    assert s.project.cut.clips[1].frames == 90 && s.project.cut.clips[2].frames == 120
+    assert local_followup(mut s, "Actually, make that 0,75 seconds instead.")
+    act(mut s, .Decide { approve: true })
+    assert s.project.cut.clips[0].frames == 23
+    assert local_followup(mut s, "I mean 5s")
+    assert s.review is .Idle && s.project.cut.clips[0].frames == 23
+    assert local_followup(mut s, "Actually make it four seconds")
+    act(mut s, .Decide { approve: true })
+    assert s.project.cut.clips[0].frames == 120 && s.project.cut.clips[0].offset == 30
+    act(mut s, .Undo)
+    assert s.project.cut.clips[0].frames == 23 && !local_followup(mut s, "I mean 1 second")
+    act(mut s, .Redo)
+    assert local_followup(mut s, "I mean 1 second")
+    act(mut s, .Decide { approve: false })
+    assert s.project.cut.clips[0].frames == 120 && !local_followup(mut s, "I mean 1 second")
+}
+
+test "Agent outcome distinguishes another removal from a correction against the first source offset" {
+    let .Some(doc) = trim_sample() else { assert false; return }
+    let .Some(p) = project(doc) else { assert false; return }
+    let s = Editor { project: move p, composer: loaded_skills([]), panel: .Chat }
+    assert local_followup(mut s, "Remove 2 seconds from the beginning of Overview")
+    act(mut s, .Decide { approve: true })
+    assert s.project.cut.clips[0].offset == 90 && s.project.cut.clips[0].frames == 60
+    assert local_followup(mut s, "Actually, make that 0.001s")
+    assert s.review is .Idle && s.project.cut.clips[0].offset == 90
+    assert local_followup(mut s, "Actually, make that one second.")
+    act(mut s, .Decide { approve: true })
+    assert s.project.cut.clips[0].offset == 60 && s.project.cut.clips[0].frames == 90
+    assert local_followup(mut s, "Take another 1s off")
+    act(mut s, .Decide { approve: true })
+    assert s.project.cut.clips[0].offset == 90 && s.project.cut.clips[0].frames == 60
+    assert local_followup(mut s, "I mean 0.5s")
+    act(mut s, .Decide { approve: true })
+    assert s.project.cut.clips[0].offset == 45 && s.project.cut.clips[0].frames == 105
+    assert s.project.cut.clips[1].offset == 45 && s.project.cut.clips[1].frames == 105
+}
+
+test "Agent outcome blocks changed targets, new chats, remote providers and mixed or stale requests" {
+    let .Some(s) = outcome_sample() else { assert false; return }
+    act(mut s, .Decide { approve: true })
+    let question = "I mean 3s"
+    for text in ["Take another 1s off", "I mean 3s and mute it", "I mean 0s", "Actually, make that 3s from the end."] {
+        assert !local_followup(mut s, text)
+    }
+    s.question.set(question)
+    s.model = "@copilot/gpt-5"
+    assert draft_route(s) is .Plain
+    s.model = ""
+    s.project.cut.clips[0].asset = .Some("different")
+    assert draft_route(s) is .Plain
+    s.project.cut.clips[0].asset = .Some("source")
+    s.project.cut.clips[0].frames = 61
+    assert draft_route(s) is .Plain
+    s.project.cut.clips[0].frames = 60
+    assert draft_route(s) is .Correct { .. }
+    act(mut s, .NewChat)
+    assert !local_followup(mut s, question)
+    let .Some(second) = outcome_sample() else { assert false; return }
+    act(mut second, .Decide { approve: true })
+    for i in 0..3 {
+        second.dialogue.turns.push(ChatTurn { id: i+10, source: .Model { name: "local" }, question: "Timing?", result: .Some(.Answer { text: "Two seconds.", kind: .Discussion }) })
+        second.question.set(question)
+        if i < 2 { assert draft_route(second) is .Correct { .. } } else { assert draft_route(second) is .Plain }
+    }
+}
+
+test "Agent outcome rejects mismatched local replies and never extends ordinary Agent or MCP authority" {
+    let .Some(s) = outcome_sample() else { assert false; return }
+    act(mut s, .Decide { approve: true })
+    s.question.set("I mean three seconds.")
+    act(mut s, .Ask)
+    let .Queued { id, revision, .. } = s.chat else { assert false; return }
+    s.chat = .Waiting { id, revision, since: 0 }
+    received(mut s, id, r#"{"answer":"Review the trim.","edits":[{"op":"trim","id":"video-a","offset":30,"frames":119}]}"#)
+    assert s.review is .Idle && s.project.cut.clips[0].frames == 60
+    let external = submit_tool(mut s, "propose_edits", r#"{"revision":2,"edits":[{"op":"trim","id":"video-a","offset":30,"frames":90}]}"#)
+    assert external.error && s.review is .Idle
+    s.model = "local"
+    s.question.set("Can you suggest a change?")
+    act(mut s, .Ask)
+    let .Queued { id: next, revision: rev, .. } = s.chat else { assert false; return }
+    s.chat = .Waiting { id: next, revision: rev, since: 0 }
+    received(mut s, next, r#"{"answer":"Review the trim.","edits":[{"op":"trim","id":"video-a","offset":30,"frames":90}]}"#)
+    assert s.review is .Idle && s.project.cut.clips[0].frames == 60
+}

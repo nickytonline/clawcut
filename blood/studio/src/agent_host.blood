@@ -1,0 +1,158 @@
+namespace studio
+
+// One instance per saved project. The private owner pipe carries no data:
+// closing it cancels discovery, a bridge read/write or a provider request.
+// Failure and cancellation both retire the sandbox before a retry can start.
+priv enum HostPhase { Probe, Starting, Discovery, Ready, Asking { id: u64, end: u64 }, Closed }
+priv enum HostEvent { Denied, Started, Discovered, Ask { id: u64, end: u64 }, Answer, Stop }
+
+priv fn transition(phase: HostPhase, event: HostEvent) -> HostPhase {
+    match event {
+        .Denied => { if phase is .Probe { return .Starting } },
+        .Started => { if phase is .Starting { return .Discovery } },
+        .Discovered => { if phase is .Discovery { return .Ready } },
+        .Ask { id, end } => { if phase is .Ready { return .Asking { id, end } } },
+        .Answer => { if phase is .Asking { .. } { return .Ready } },
+        .Stop => {},
+    }
+    .Closed
+}
+
+priv fn run_planner(mut g: Gateway, raw: str, model: str, catalog: Option<SkillCatalog>, end: u64) -> Option<str>
+    needs { std.sys.Fs, std.sys.Env, std.sys.Net, std.sys.Random, std.sys.Process, std.sys.Clock, std.os.Libc, PipeInput } {
+    let request = resolve_request(raw, catalog, if provider_for(model) == .Ollama { .Ollama } else { .Remote }) ?? return .None
+    let plan = match move request {
+        .Reply { raw: reply } => return .Some(move reply),
+        .Plan { p, ctx, names } => Planning { p: move p, ctx: move ctx, model: model.clone(), names: move names },
+    }
+    if !names_current(g.root, g.home, plan.names) { return .Some(SHARING_CHANGED) }
+    let .Some(fresh) = catalog else { return .None }
+    if !write_bridge(mut g, workspace_skills(fresh.items), end) { return .None }
+    for _ in 0..8 {
+        if std.json.encode(plan.ctx).len() > 131072 { return .Some(r#"{"answer":"This cut is too large for model context.","edits":[]}"#) }
+        let step = gateway_turn(mut g, .Some(plan.clone()), end) ?? return .None
+        match move step {
+            .Finish { reply } => return .Some(move reply),
+            .Read { observation } => plan.ctx.observations.push(move observation),
+            .Invalid => {
+                if plan.ctx.drafting.is_some() { return .Some("{}") }
+                if plan.ctx.web.is_some() { return .Some(INVALID_WEB) }
+                if plan.ctx.composition.is_some() && !plan.ctx.observations.is_empty() {
+                    // Never treat a failed plan as a storyboard for "Build it".
+                    return .Some(SCENE_INVALID)
+                }
+                plan.ctx.observations.push(json(r#"{"error":"Unsupported decision or ambiguous target. Answer without edits or ask for clarification."}"#))
+            },
+        }
+    }
+    .Some(r#"{"answer":"I couldn't verify that request. Please specify one change and its target.","edits":[]}"#)
+}
+
+priv fn gateway_loop(mut g: Gateway, dir: str, root: str, home: str, model: str, startup: u64, sandbox: str) -> bool
+    needs { std.sys.Fs, std.sys.Env, std.sys.Net, std.sys.Random, std.sys.Process, std.sys.Clock, std.os.Libc, PipeInput } {
+    let phase = HostPhase.Probe
+    let previous = 0u64
+    while owner_alive() {
+        let event = match phase {
+            .Probe => {
+                let packet = read_bridge(mut g, startup) ?? return false
+                if !shape(packet, ["denied"], []) || !(value(packet, "denied") is "EACCES" | "EPERM") { return false }
+                HostEvent.Denied
+            },
+            .Starting => {
+                if !write_bridge(mut g, gateway_setup(g.keys), startup) { return false }
+                let ready = read_bridge(mut g, startup) ?? return false
+                if !shape(ready, ["ready"], []) || !(prop(ready, "ready").as_bool() ?? false) { return false }
+                HostEvent.Started
+            },
+            .Discovery => {
+                let .Some(.Finish { reply }) = gateway_turn(mut g, .None, startup) else { return false }
+                if reply != DISCOVERED || !write("$dir/ready", sandbox) { return false }
+                HostEvent.Discovered
+            },
+            .Ready => {
+                if (g.child.try_wait() ?? .Some(.Unknown)).is_some() { return false }
+                if !(std.sys.Fs.exists("$dir/ask") ?? return false) { std.sys.Clock.sleep(std.time.millis(40)); continue }
+                let cmd = json(bounded_file("$dir/ask", 128) ?? return false)
+                discard("$dir/ask")
+                if !shape(cmd, ["id","end"], []) { return false }
+                let id = prop(cmd, "id").as_u64() ?? return false
+                let end = prop(cmd, "end").as_u64() ?? return false
+                if id <= previous { continue }
+                previous = id
+                HostEvent.Ask { id, end: std.num.min(end, std.sys.Clock.now()+180_000_000_000) }
+            },
+            .Asking { id, end } => {
+                let raw = bounded_file("$dir/ask-$id", 33554432) ?? return false
+                discard("$dir/ask-$id")
+                let reply = run_planner(mut g, raw, model, agent_catalog(root, home), end)
+                if !owner_alive() { return true }
+                if std.sys.Clock.now() >= end {
+                    let request = json(raw)
+                    let error = if prop(request, "webChoice").as_bool().is_some() || prop(request, "webSource").is_object() { INVALID_WEB }
+                        else if prop(request, "composition").is_object() { SCENE_INVALID }
+                        else { r#"{"answer":"OpenClaw timed out.","edits":[]}"# }
+                    let _ = write("$dir/reply-$id", error)
+                    return false
+                }
+                let .Some(answer) = reply else { return false }
+                if !write("$dir/reply-$id", answer) { return false }
+                HostEvent.Answer
+            },
+            .Closed => return false,
+        }
+        phase = transition(phase, event)
+    }
+    true
+}
+
+priv fn agent_worker() -> u8
+    needs { std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Random, std.sys.Process, std.sys.Clock, std.os.Libc, PipeInput } {
+    let dir = std.sys.Env.var_non_empty("CLAWCUT_SESSION") ?? return 2
+    let root = std.sys.Env.var_non_empty("CLAWCUT_PROJECT") ?? return 2
+    let home = studio_home() ?? return 2
+    let model = std.sys.Env.var_non_empty("CLAWCUT_AGENT_MODEL") ?? return 2
+    if !valid_choice(model) || !owner_alive() || (std.sys.Fs.stat(root) ?? return 2).kind != .Dir ||
+        (std.sys.Fs.stat(dir) ?? return 2).kind != .Dir { return 2 }
+    std.sys.Process.ignore_sigpipe()
+    if provider_for(model) == .Ollama {
+        let tags = ollama("", std.sys.Clock.now()+3_000_000_000) ?? return 3
+        if !installed_model(model, tags) { return 3 }
+    } else if !approved_provider(root, home, model) { return 3 }
+    if model == API_CHOICE && api_key().is_none() { return 8 }
+    let os = resolve_shell(root) ?? return 4
+    let runtime = std.json.decode<WebRuntime>(resource("web.json", 65536) ?? return 4) ?? return 4
+    let policy = native_path(dir, "agent-policy.yaml")
+    if !runtime.policy.contains("network_policies: {}") || !replace_permission(policy, runtime.policy) { return 4 }
+    defer discard(policy)
+    let uid = (std.Uuid.v4() ?? return 4).text()
+    let name = "clawcut-${uid[0..8]}${uid[9..12]}"
+    let keys = GatewayKeys { model: (std.Uuid.v4() ?? return 4).text(), media: (std.Uuid.v4() ?? return 4).text() }
+    let end = std.sys.Clock.now()+175_000_000_000
+    defer delete_sandbox(os, name)
+    let _ = shell_run(os, ["sandbox","create","--name",name.clone(),"--detach","--no-keep","--no-auto-providers",
+        "--from",runtime.image.clone(),"--policy",policy.clone(),"--","/usr/bin/sleep","86400"], 65536, 120000) ?? return 4
+    let actual = shell_run(os, ["policy","get",name.clone(),"--full","-o","json"], 1048576, 15000) ?? return 4
+    if !effective_policy(actual, json("{}"), false, true) { return 5 }
+    let cmd = shell_command(os, ["sandbox","exec","-n",name.clone(),"--no-tty","--no-login-shell","--timeout","0","--",
+        "/usr/local/bin/node","/usr/local/lib/clawcut-bridge.mjs"], 86400000)
+    let child = std.sys.spawn_io(cmd, std.sys.SpawnOptions { stdin: .Pipe, stdout: .Capture, stderr: .Null,
+        own_group: false, reset_sigpipe: true }) ?? return 6
+    let g = Gateway { root: root.clone(), home: home.clone(), child: move child, keys: move keys, buffer: std.bytes.Bytes.new() }
+    let ok = gateway_loop(mut g, dir, root, home, model, end, name)
+    g.child.abort()
+    if !ok && model == API_CHOICE && !approved_provider(root, home, model) { return 3 }
+    if ok { 0 } else { 7 }
+}
+
+test "project Gateway fails closed on premature questions and late completion" {
+    let ask = HostEvent.Ask { id: 1, end: 100 }
+    assert transition(.Probe, ask) is .Closed
+    let phase = transition(transition(transition(.Probe, .Denied), .Started), .Discovered)
+    assert phase is .Ready
+    phase = transition(phase, ask)
+    assert phase is .Asking { id: 1, .. }
+    assert transition(phase, ask) is .Closed
+    assert transition(phase, .Answer) is .Ready
+    assert transition(transition(phase, .Stop), .Answer) is .Closed
+}

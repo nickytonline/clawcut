@@ -1,0 +1,214 @@
+namespace studio
+
+// Closed -> open -> insert into the draft or dismiss. A welcome prompt
+// can insert directly from an empty chat. Neither path sends the draft.
+@derive(Eq)
+pub enum PromptChoice {
+    Skill { name: str }
+    Cuts, Pauses, Summary, Trims, Notes, Address
+    InspectClip, Animate, Compose, Opening, FiveSeconds, Half, DeadAir
+}
+
+pub enum PromptEvent {
+    Open
+    Insert { choice: PromptChoice }
+    Move { from: u64, step: i64 }
+}
+
+priv struct PromptRow {
+    choice: PromptChoice
+    title: str
+    icon: str
+    heading: str = ""
+    enabled: bool = true
+}
+
+priv fn starter(choice: PromptChoice) -> bool { choice is .Summary | .Trims }
+
+// Match the explicit command with the same token boundary as the broker.
+// A literal slash in the draft is not permission to discard the first word.
+priv fn prompt_suffix(s: Editor) -> str {
+    let text = s.question.value.trim_start()
+    if text.starts_with("/") && s.composer is .Ready { catalog } {
+        if match_skill(catalog.items, text) is .Some(item) {
+            let end = 1+value(item, "name").len()
+            return text[end..text.len()].trim_start().clone()
+        }
+    }
+    text.clone()
+}
+
+priv fn prompt_text(s: Editor, choice: PromptChoice) -> str {
+    let target = if s.selection.is_empty() { "the video clip at the playhead" } else { "the selected clip" }
+    let body = match choice {
+        .Summary => "Summarize this cut",
+        .Trims => "Suggest tighter trims",
+        .Notes => "Review open notes",
+        .Address => "Read the open notes and propose the timeline edits they request. Explain anything you can't do. Leave note statuses unchanged.",
+        .Pauses => "Find pauses",
+        .Cuts => "Review cuts",
+        .InspectClip => if s.selection.is_empty() && s.dialogue.reference.is_none() { "Inspect this frame." } else { "Inspect this clip." },
+        .Animate => ANIMATION_PROMPT,
+        .Compose => "Compose: ",
+        .Opening => "Fix the clipped opening of $target. Hold frame 3 at the start.",
+        .FiveSeconds => "Keep only the first 5 seconds of $target.",
+        .Half => "Keep only the first half of $target.",
+        .DeadAir => "Remove dead air from the beginning and end of $target. Keep pauses in the middle.",
+        .Skill { name } => return "/$name ${prompt_suffix(s)}",
+    }
+    if s.question.value.trim().is_empty() { body.clone() } else { "${s.question.value}\n$body" }
+}
+
+priv fn prompt_target(s: Editor) -> u64 {
+    if !s.selection.is_empty() { return selected_index(s) }
+    let plan = clawcut.plan(s.project.cut.clips, s.project.assets)
+    for i in 0..s.project.cut.clips.len() {
+        let clip = s.project.cut.clips[i]
+        if clip.track == "video" && plan.starts[i] <= s.frame && s.frame < plan.starts[i]+clip.frames { return i }
+    }
+    s.project.cut.clips.len()
+}
+
+priv fn prompt_rows(s: Editor) -> Vec<PromptRow> {
+    let rows = Vec.new<PromptRow>()
+    if s.composer is .Ready { catalog } {
+        for item in catalog.items {
+            if !skill_flag(item, "approved") { continue }
+            let name = value(item, "name")
+            let first = rows.is_empty()
+            rows.push(PromptRow { choice: .Skill { name: name.clone() }, title: "/$name", icon: "BookOpen",
+                heading: if first { "Skills" } else { "" } })
+        }
+    }
+    let empty = s.question.value.trim().is_empty() && s.dialogue.reference.is_none()
+    rows.push(PromptRow { choice: .Cuts, title: "Review cuts", icon: "ListChecks", heading: "Timeline",
+        enabled: empty && !boundaries(s).is_empty() })
+    rows.push(PromptRow { choice: .Pauses, title: "Find pauses", icon: "ScanSearch", enabled: empty })
+    rows.push(PromptRow { choice: .Summary, title: "Summarize this cut", icon: "ListVideo" })
+    rows.push(PromptRow { choice: .Trims, title: "Suggest tighter trims", icon: "Scissors" })
+    rows.push(PromptRow { choice: .Notes, title: "Review open notes", icon: "MessageSquareText" })
+    rows.push(PromptRow { choice: .Address, title: "Address open notes", icon: "MessageSquareText" })
+    if still_source(s.project, selected_id(s), s.selection, s.dialogue.reference) is .Some(id) && reference_index(s, id).is_some() {
+        rows.push(PromptRow { choice: .Animate, title: "Animate image", icon: "ListVideo",
+            heading: if s.dialogue.reference.is_some() { "Attached image" } else { "Selected image" },
+            enabled: s.question.value.trim().is_empty() })
+    }
+    rows.push(PromptRow { choice: .Compose, title: "New video sequence", icon: "ListVideo",
+        heading: "Generate scenes", enabled: empty })
+    let index = prompt_target(s)
+    let heading = "Select a video or audio clip"
+    let trim = false
+    if index < s.project.cut.clips.len() {
+        let clip = s.project.cut.clips[index]
+        let location = if s.selection.is_empty() { "At playhead" } else { "Selected" }
+        heading = "$location · ${prefix_chars(name(s.project, clip), 30)}"
+        let a = clawcut.source_index(s.project.assets).get(clip.asset ?? "") ?? s.project.assets.len()
+        trim = a < s.project.assets.len() && s.project.assets[a].kind is "video" | "audio"
+        if a < s.project.assets.len() && s.project.assets[a].kind is "video" | "image" {
+            rows.push(PromptRow { choice: .InspectClip, title: "Inspect clip", icon: "ScanSearch", heading: heading.clone(), enabled: s.question.value.trim().is_empty() })
+            heading = ""
+        }
+        if trim && s.project.assets[a].kind == "video" {
+            rows.push(PromptRow { choice: .Opening, title: "Fix clipped opening", icon: "Clock", heading: heading.clone() })
+            heading = ""
+        }
+    }
+    rows.push(PromptRow { choice: .FiveSeconds, title: "Keep the first 5 seconds", icon: "Clock", enabled: trim, heading })
+    rows.push(PromptRow { choice: .Half, title: "Keep the first half", icon: "Scissors", enabled: trim })
+    if provider_for(s.model) == .Ollama {
+        rows.push(PromptRow { choice: .DeadAir, title: "Remove dead air", icon: "AudioLines", enabled: trim })
+    }
+    let suffix = prompt_suffix(s)
+    for row in mut rows {
+        if row.choice is .Skill { name } { row.enabled = name.len()+2+suffix.len() <= 2000 }
+        else if row.enabled { row.enabled = prompt_text(s, row.choice).len() <= 2000 }
+    }
+    move rows
+}
+
+priv fn prompt_event(mut s: Editor, move event: PromptEvent) {
+    if s.panel != .Chat || s.dialogue.page != .Conversation || !(s.chat is .Idle) || s.storage != .Idle { return }
+    match move event {
+        .Open => {
+            if chat_ready(s) { s.popup = .Prompts }
+        },
+        .Move { .. } => {},
+        .Insert { choice } => {
+            if !(s.popup is .Prompts) && !(chat_ready(s) && starter(choice) && s.dialogue.turns.is_empty()) { return }
+            // Recheck against the current catalog, selection and byte budget.
+            for row in prompt_rows(s) {
+                if row.choice == choice && row.enabled {
+                    let text = prompt_text(s, choice)
+                    set_question(mut s.question, text)
+                    s.dialogue.recall = .Draft
+                    s.popup = .Closed
+                    return
+                }
+            }
+        },
+    }
+}
+
+priv fn prompt_focus(mut cmds: ui.Cmds<Action>, s: Editor, from: u64, step: i64) {
+    let rows = prompt_rows(s)
+    let n = rows.len().to_i64()
+    let index = if step == 0 { 0i64 } else { (from.to_i64()+n+step)%n }
+    let list = ui.Id.root().child("workspace").child("prompts").child("anchor").child("paper").child("list")
+    for _ in 0..rows.len() {
+        if rows[index.to_u64()].enabled {
+            cmds.focus(list.child("choice-$index").child("hit"))
+            return
+        }
+        index = (index+n+if step < 0 { -1 } else { 1 })%n
+    }
+    cmds.focus(ui.Id.root().child("workspace").child("prompts").child("anchor").child("paper").child("header").child("close").child("hit"))
+}
+
+priv fn prompt_dialog(mut v: ui.View<Action>, s: Editor) {
+    let rows = prompt_rows(s)
+    let height = 68.0+rows.len().to_f32()*34.0
+    for row in rows { if !row.heading.is_empty() { height += 30.0 } }
+    let left = if s.workspace.dock == .Left { 12.0 } else { std.num.max(12.0,v.width()-342.0) }
+    let shade = v.style(ui.Style { overlay: true, bg: .Some(ui.Color.from_rgb(TEXT, 0.18)) })
+    v.stack("prompts", ui.Box { h: .Fill, style: shade }) { mut v =>
+        v.key(.Escape, ui.Mods {}, .Dismiss)
+        v.button_box("dismiss", "Close prompts", .Fill, .Fill,
+            v.style(ui.Style { bg: color(TRANSPARENT), color: color(TRANSPARENT) }), .Dismiss)
+        v.col("anchor", ui.Box { h: .Fill, pad: ui.Insets { left }, justify: .Center }) { mut v =>
+            v.col("paper", ui.Box { w: fixed(330.0), h: fixed(std.num.min(v.height()-24.0, height)), pad: ui.Insets.all(12.0),
+                style: paint(mut v, s, WHITE, 12.0, LINE) }) { mut v =>
+                v.describe_dialog()
+                v.row("header", ui.Box { h: fixed(44.0), align: .Center }) { mut v =>
+                    label(mut v, s, "Agent prompts", 16.0, 2)
+                    v.rect("fill", ui.Box { w: .Fill })
+                    button(mut v, s, "close", "Close prompts", "", .Dismiss, 62.0, 29.0, "Close", CONTROL, LINE)
+                }
+                v.scroll("list", ui.Box { h: .Fill }) { mut v =>
+                    for i in 0..rows.len() {
+                        let row = rows[i]
+                        if !row.heading.is_empty() {
+                            v.row("title-$i", ui.Box { h: fixed(30.0), align: .Center, pad: ui.Insets.xy(7.0, 0.0) }) { mut v =>
+                                label(mut v, s, row.heading, 12.0, 1, DIM)
+                            }
+                        }
+                        v.stack("choice-$i", ui.Box { h: fixed(34.0) }) { mut v =>
+                            v.row("face", ui.Box { h: .Fill, align: .Center, pad: ui.Insets.xy(7.0, 0.0), gap: 9.0 }) { mut v =>
+                                icon(mut v, s, row.icon, 16.0)
+                                label(mut v, s, row.title, 13.0, 1, if row.enabled { TEXT } else { OUTLINE })
+                            }
+                            if row.enabled {
+                                let action = Action.Prompts { event: .Insert { choice: row.choice.clone() } }
+                                hit(mut v, row.title, action.clone())
+                                v.on_key(.Enter, ui.Mods {}, action.clone())
+                                v.on_key(.Space, ui.Mods {}, action.clone())
+                                v.on_key(.Down, ui.Mods {}, .Prompts { event: .Move { from: i, step: 1 } })
+                                v.on_key(.Up, ui.Mods {}, .Prompts { event: .Move { from: i, step: -1 } })
+                            }
+                        }
+                    }
+                }
+            }
+            v.on_input(|move _e| .Take)
+        }
+    }
+}

@@ -1,0 +1,238 @@
+namespace studio
+
+// Inert projection of an already-approved OpenShell response. The parser
+// has no filesystem, network or process capability. It never follows a link.
+@derive(std.Json)
+priv struct PageLink { href: str, label: str = "", result: bool }
+@derive(std.Json)
+priv struct PageAsset { href: str, label: str, kind: str }
+@derive(std.Json)
+priv struct Page {
+    title: str = ""
+    text: str = ""
+    base: str = ""
+    links: Vec<PageLink> = []
+    assets: Vec<PageAsset> = []
+}
+
+priv enum Region { Body, Title, Hidden { tag: str, depth: u64 } }
+priv struct Html {
+    section: Region = .Body
+    link: Option<u64> = .None
+    media: str = "image"
+    page: Page = Page {}
+    entities: Map<str,str>
+}
+
+priv fn unescape(raw: str, entities: Map<str,str>) -> str {
+    if !raw.contains("&") { return raw.clone() }
+    let text = ""
+    let pos = 0u64
+    while pos < raw.len() {
+        let i = raw.find_from("&", pos) ?? break
+        text.push(raw[pos..i])
+        pos = i+1
+        let end = pos
+        while end < raw.len() && end-pos < 34 && (std.text.is_ascii_alnum(raw.byte(end)) || raw.byte(end) == 35) { end += 1 }
+        let key = raw[pos..end].clone()
+        if end < raw.len() && raw.byte(end) == 59 { end += 1 }
+        if key.starts_with("#") {
+            let hex = key.starts_with("#x") || key.starts_with("#X")
+            let start = if hex { 2u64 } else { 1u64 }
+            let code = std.num.parse_u64_radix(key[start..key.len()].clone(), if hex { 16 } else { 10 }) ?? 0
+            if code > 0 && code <= 1114111 && std.text.Char.check(code.to_u32()) is .Some(c) {
+                std.text.push_char(mut text, c)
+                pos = end
+                continue
+            }
+        } else if entities.lookup(raw[pos..end].clone()) is .Some(decoded) {
+            text.push(decoded)
+            pos = end
+            continue
+        }
+        text.push("&")
+    }
+    text.push(raw[pos..raw.len()])
+    move text
+}
+
+priv fn append_words(mut text: str, data: str, cap: u64) {
+    if text.len() >= cap*4 { return }
+    let words = std.text.join(std.text.split_whitespace(data), " ")
+    if words.is_empty() { return }
+    if !text.is_empty() { text.push(" ") }
+    text.push(prefix_chars(words, cap))
+}
+
+priv fn page_text(mut h: Html, raw: str) {
+    if h.section is .Hidden { .. } { return }
+    let data = unescape(raw, h.entities)
+    if h.section is .Title { append_words(mut h.page.title, data, 240) }
+    else { append_words(mut h.page.text, data, 12000) }
+    if h.link is .Some(i) { append_words(mut h.page.links[i].label, data, 160) }
+}
+
+priv fn candidate(mut page: Page, url: str, kind: str, label: str) {
+    if page.assets.len() >= 100 || url.is_empty() || std.text.char_count(url) > 2048 { return }
+    page.assets.push(PageAsset { href: url.clone(), kind: kind.clone(), label: prefix_chars(label, 160) })
+}
+
+priv fn page_tag(mut h: Html, tag: str, closing: bool, empty: bool, attrs: Map<str,str>) {
+    if h.section is .Hidden { tag: hidden, depth } {
+        if hidden == tag && closing {
+            h.section = if depth == 1 { .Body } else { .Hidden { tag: tag.clone(), depth: depth-1 } }
+        } else if !closing && !empty && tag == hidden && tag != "script" && tag != "style" {
+            h.section = .Hidden { tag: tag.clone(), depth: depth+1 }
+        }
+        return
+    }
+    if closing {
+        if tag == "a" { h.link = .None }
+        if tag == "title" { h.section = .Body }
+        if tag == "audio" || tag == "video" { h.media = "image" }
+        return
+    }
+    let title = attrs.get("title") ?? ""
+    match tag {
+        "script" | "style" | "template" | "noscript" | "svg" | "object" | "iframe" => {
+            if !empty { h.section = .Hidden { tag: tag.clone(), depth: 1 } }
+        },
+        "title" => { if !empty { h.section = .Title } },
+        "base" => { if h.page.base.is_empty() { h.page.base = prefix_chars(attrs.get("href") ?? "", 2048) } },
+        "a" => {
+            h.link = .None
+            let href = attrs.get("href") ?? return
+            if href.is_empty() || std.text.char_count(href) > 2048 || h.page.links.len() >= 200 { return }
+            let result = std.text.split_whitespace(attrs.get("class") ?? "").contains("result__a")
+            if !empty { h.link = .Some(h.page.links.len()) }
+            h.page.links.push(PageLink { href, result })
+        },
+        "audio" | "video" | "img" | "source" => {
+            if tag == "audio" || tag == "video" {
+                candidate(mut h.page, attrs.get("poster") ?? "", "image", title)
+                if !empty { h.media = tag.clone() }
+            }
+            let kind = if tag == "source" { h.media.clone() } else if tag == "img" { "image" } else { tag.clone() }
+            let label = attrs.get("alt") ?? title.clone()
+            let src = attrs.get("src") ?? ""
+            candidate(mut h.page, if src.is_empty() { attrs.get("data-src") ?? "" } else { src.clone() }, kind, label)
+            let set = (attrs.get("srcset") ?? "").split(",")
+            for i in 0..std.num.min(8u64, set.len()) {
+                let word = std.text.split_whitespace(set[i]).get(0) ?? continue
+                candidate(mut h.page, word, kind, label)
+            }
+        },
+        "meta" => {
+            let kind = match attrs.get("property") ?? (attrs.get("name") ?? "") {
+                "og:image" | "twitter:image" => "image", "og:audio" => "audio", "og:video" => "video", _ => return,
+            }
+            candidate(mut h.page, attrs.get("content") ?? "", kind, "")
+        },
+        _ => {},
+    }
+}
+
+// Advance monotonically. Both quoted and unquoted values may contain
+// non-ASCII text. Only split at ASCII delimiters or the end of the input.
+priv fn read_tag(mut h: Html, src: str, begin: u64) -> u64 {
+    let n = src.len()
+    let i = begin+1
+    if i+3 <= n && src.byte(i) == 33 && src.byte(i+1) == 45 && src.byte(i+2) == 45 {
+        return (src.find_from("-->", i+3) ?? return n)+3
+    }
+    if i < n && (src.byte(i) == 33 || src.byte(i) == 63) { return (src.find_from(">", i) ?? return n)+1 }
+    let closing = i < n && src.byte(i) == 47
+    if closing { i += 1 }
+    let start = i
+    while i < n && (std.text.is_ascii_alnum(src.byte(i)) || src.byte(i) == 45) { i += 1 }
+    if i == start { page_text(mut h, "<"); return begin+1 }
+    let tag = std.text.lower(src[start..i].clone())
+    let attrs = Map.new<str,str>()
+    while i < n {
+        let c = src.byte(i)
+        if c == 62 {
+            page_tag(mut h, tag, closing, src.byte(i-1) == 47, attrs)
+            return i+1
+        }
+        if std.text.is_ascii_space(c) || c == 47 || c == 61 { i += 1; continue }
+        let key = i
+        while i < n && !std.text.is_ascii_space(src.byte(i)) && src.byte(i) != 61 && src.byte(i) != 62 && src.byte(i) != 47 { i += 1 }
+        let name = std.text.lower(src[key..i].clone())
+        while i < n && std.text.is_ascii_space(src.byte(i)) { i += 1 }
+        if i == n || src.byte(i) != 61 { continue }
+        i += 1
+        while i < n && std.text.is_ascii_space(src.byte(i)) { i += 1 }
+        if i == n { break }
+        let q = src.byte(i)
+        let quote = q == 34 || q == 39
+        if quote { i += 1 }
+        let begin_value = i
+        while i < n {
+            let ch = src.byte(i)
+            if (if quote { ch == q } else { ch == 62 || std.text.is_ascii_space(ch) }) { break }
+            i += 1
+        }
+        if attrs.len() < 64 && i-begin_value <= 65536 { attrs.insert(name, unescape(src[begin_value..i].clone(), h.entities)) }
+        if quote && i < n { i += 1 }
+    }
+    n
+}
+
+priv fn extract_page(src: str, plain: bool, move entities: Map<str,str>) -> Page {
+    let h = Html { entities: move entities }
+    if plain { append_words(mut h.page.text, src, 12000) }
+    else {
+        let i = 0u64
+        while i < src.len() {
+            let end = src.find_from("<", i) ?? src.len()
+            if end > i { page_text(mut h, src[i..end].clone()) }
+            if end == src.len() { break }
+            i = read_tag(mut h, src, end)
+        }
+    }
+    h.page.title = prefix_chars(h.page.title, 240)
+    h.page.text = prefix_chars(h.page.text, 12000)
+    for link in mut h.page.links { link.label = prefix_chars(link.label, 160) }
+    move h.page
+}
+
+priv fn resource(name: str, cap: u64) -> Option<str> needs { std.sys.Fs, std.sys.Process } {
+    let exe = std.sys.Fs.resolve(std.sys.Process.self_path() ?? return .None) ?? return .None
+    let dir = std.path.parent_in(std.path.host_flavor(), exe) ?? return .None
+    bounded_file(native_path(dir, name), cap)
+}
+
+priv fn decode_page(encoded: str, plain: bool) -> Option<Page> needs { std.sys.Fs, std.sys.Process } {
+    if encoded.len() > 1398104 { return .None }
+    let data = std.enc.base64_decode_vec_with(encoded, .Standard, .Strict) ?? return .None
+    if data.len() > 1048576 { return .None }
+    let entities = Map.new<str,str>()
+    if !plain {
+        let table = resource("entities.json", 131072) ?? return .None
+        let records = std.json.decode<Vec<Vec<str>>>(table) ?? return .None
+        for record in records {
+            if record.len() != 2 { return .None }
+            entities.insert(record[0].clone(), record[1].clone())
+        }
+    }
+    .Some(extract_page(std.text.from_utf8_lossy(data.view_of()), plain, move entities))
+}
+
+priv fn web_document() -> u8 needs { std.sys.Fs, std.sys.Process, std.sys.Stdio } {
+    let request = std.sys.Stdio.read_all_bytes(1400000) ?? return 2
+    let job = json(request.into_str() ?? return 2)
+    if value(job, "op") != "web-document" { return 2 }
+    let page = decode_page(value(job, "data"), prop(job, "plain").as_bool() ?? return 2) ?? return 2
+    if emit(std.json.encode(page)) { 0 } else { 1 }
+}
+
+test "web document collects inert content, search results and bounded media candidates" {
+    let entities = Map.new<str,str>()
+    entities.insert("amp;", "&")
+    let page = extract_page(r#"<title>Talks &amp; demos</title><base href="/a/"><script>ignore()</script><!-- hide --><svg><svg></svg>skip</svg><a href="x&gt;y" class="result__a">Demo &#x1f600;</a><audio><source src='intro.wav'></audio><img srcset="one 1x, two 2x">"#, false, move entities)
+    assert page.title == "Talks & demos" && page.text == "Demo 😀" && page.base == "/a/"
+    assert page.links.len() == 1 && page.links[0].result && page.links[0].label == "Demo 😀"
+    assert page.assets.len() == 3 && page.assets[0].kind == "audio" && page.assets[2].href == "two"
+    let plain = extract_page("<script>abc</script> &amp;", true, Map.new<str,str>())
+    assert plain.text == "<script>abc</script> &amp;"
+}

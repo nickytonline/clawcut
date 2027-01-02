@@ -1,5 +1,4 @@
 """Local file and FFmpeg worker for the native Blood editor."""
-import argparse
 import json
 import os
 import shutil
@@ -8,13 +7,14 @@ from collections import deque
 from pathlib import Path
 import subprocess
 import sys
-import tempfile
+import threading
 import time
 from PIL import Image, ImageDraw, ImageOps
 
 from . import media, studio_audio, studio_files
 
 BINARY = Path(__file__).resolve().parents[1] / "out" / (
+    "Clawcut" if sys.platform == "darwin" else
     "clawcut-native.exe" if os.name == "nt" else "clawcut-native")
 PREVIEW = BINARY.with_name("clawcut-preview" + BINARY.suffix)
 ART = Path(__file__).resolve().parents[1] / "blood" / "studio"
@@ -22,10 +22,6 @@ WIDTH, HEIGHT = 1280, 720
 
 
 def icons(session):
-    if sys.platform == "darwin":
-        icon = BINARY.parents[1]/"desktop"/"icons"/"icon.png"
-        if icon.is_file():
-            shutil.copyfile(icon, session/"icon.png")
     names = json.loads((ART/"icons.json").read_bytes())
     with Image.open(ART/"icons.png") as atlas:
         pieces, keys = [], []
@@ -75,10 +71,16 @@ def publish(path, data):
 
 
 def open_project(root, filename="project.json"):
+    return read_project(root, filename)[0]
+
+
+def read_project(root, filename):
     path = root / filename
-    if path.is_symlink() or not path.is_file() or path.stat().st_size > 32 << 20:
+    if (path.parent != root or path.suffix.lower() != ".json" or path.is_symlink()
+            or not path.is_file() or path.stat().st_size > 32 << 20):
         raise ValueError("Choose a project folder with a regular project.json")
-    project = json.loads(path.read_bytes())
+    raw = path.read_bytes()
+    project = json.loads(raw.decode("utf-8-sig"))
     if project["version"] != 1 or len(project["assets"]) > 500 or len(project["clips"]) > 500:
         raise ValueError("Unsupported Clawcut project")
     for asset in project["assets"]:
@@ -87,7 +89,7 @@ def open_project(root, filename="project.json"):
         if not (1 <= c["frames"] <= 648000 and 0 <= c["offset"] <= 648000 and
                 0 <= c["start"] <= 648000):
             raise ValueError("Invalid clip time")
-    return project
+    return project, raw
 
 
 def preview(root, session, plan, rev, at):
@@ -130,15 +132,10 @@ def service(root, session, original, job):
         if "assets" in job:
             metadata = {a["id"]: a for a in original["assets"]}
             project["assets"] = [dict(metadata[a["id"]], name=a["name"]) for a in job["assets"]]
-        if "options" in job:
-            result = studio_files.export(root, project, plan, job["options"])
-            if result["status"] == "exported" and job["options"]["rememberResolution"]:
-                publish(session/"resolution", result["resolution"].encode())
-                result["remembered"] = True
-            return result
-        result = media.process(root, dict(op="export", plan=plan, project=project,
-                                          options=dict(fps=30, formats=[], source="markers")))
-        return "Exported to exports/" + result["version"]
+        result = studio_files.export(root, project, plan, job["options"])
+        if result["status"] == "exported" and job["options"]["rememberResolution"]:
+            result["remembered"] = True
+        return result
     if op != "frame":
         raise ValueError("Unknown operation")
     preview(root, session, plan, rev, job["frame"])
@@ -338,10 +335,13 @@ def media_job(root, session, original, pending, job, *, stopped=lambda: False):
                 control=lambda args: scan_command(args, stopped)))
         return dict(results=results)
     if job["op"] == "folder":
-        folder = studio_files.folder(job["path"], job["create"])
+        # Only the local folder command requests a picker. MCP always supplies a path.
+        name = job["path"] if "path" in job else studio_files.pick_folder(job["create"])
+        if not name:
+            return dict(status="cancelled")
+        folder = studio_files.folder(name, job["create"])
         doc = open_project(folder)
-        publish(session/"candidate", str(folder).encode())
-        return dict(status="ready", project=doc)
+        return dict(status="ready", folder=str(folder), project=doc)
     if job["op"] == "export":
         return service(root, session, original, job)
     if job["op"] == "upload" and len(assets) < 500:
@@ -363,63 +363,41 @@ def media_job(root, session, original, pending, job, *, stopped=lambda: False):
     raise ValueError("Invalid media job")
 
 
-def launch(project, session, connect, capture, shared=None, imports=(), model=None, direct=False):
-    while True:
-        code = window(project, session, connect, capture, shared, imports, model, direct)
-        if code or not (session/"switch").is_file():
-            return code
-        project = Path((session/"candidate").read_text())
-        imports = ()
-        # Retire every project-scoped buffer before opening a new window.
-        for file in session.iterdir():
-            if (file.name not in ("switch", "input.json") and file.is_file()
-                    and not file.name.startswith(("request-", "answer-"))):
-                file.unlink()
-        (session/"switch").replace(session/"opened")
-
-
-def window(project, session, connect, capture, shared, imports, model, direct):
+def worker(session, request, stopped):
+    name = request["project"] or studio_files.pick_folder(request["create"])
+    if not name:
+        print("cancel", flush=True)
+        return
+    project = Path(name)
+    if request["create"]:
+        project = studio_files.folder(name, True)
+    elif project.is_symlink():
+        raise ValueError("Choose a local project folder or manifest")
+    project = project.resolve(strict=True)
     root, filename = (project, "project.json") if project.is_dir() else (project.parent, project.name)
-    original = open_project(root, filename)
+    original, raw = read_project(root, filename)
+    # Compare against the exact bytes validated here, before --import and
+    # JSON normalization. Never accept a save destination from a client.
+    publish(session/"baseline", raw)
+    imports = [Path(path) for path in request["imports"]]
     if len(original["assets"])+len(imports) > 500:
         raise ValueError("Project asset limit reached")
     for file in imports:
         original["assets"].append(import_file(root, file, file.name))
     try:
+        shared = studio_files.global_directory(Path(request["library"]) if request["library"] else None)
         library = list(global_assets(shared))[:500]
-    except OSError:
+    except (OSError, ValueError):
         shared, library = None, []
     (session/"global.json").write_text(json.dumps(library), encoding="utf8")
-    if shared:
-        (session/"library").touch()
     icons(session)
     publish(session/"input.json", json.dumps(original).encode())
     pending = deque((root, i, asset) for i, asset in enumerate(original["assets"]))
     pending.extend((shared, f"g{i}", a) for i, a in enumerate(library))
-    env = dict(os.environ, CLAWCUT_SESSION=str(session), CLAWCUT_PROJECT=str(root), CLAWCUT_CAPTURE=str(capture or ""))
-    home = Path(os.environ.get("CLAWCUT_STUDIO_HOME", Path.home()/".config"/"clawcut"))
-    home.mkdir(parents=True, exist_ok=True, mode=0o700)
-    env["CLAWCUT_STUDIO_HOME"] = str(home)
-    if sys.platform == "darwin":
-        dark = subprocess.run(["defaults", "read", "-g", "AppleInterfaceStyle"],
-                              capture_output=True, text=True).stdout.strip() == "Dark"
-        env["CLAWCUT_OS_DARK"] = "1" if dark else "0"
-    for key, values in [("theme", ("light", "dark", "system")), ("resolution", ("4K", "1080p", "1440p"))]:
-        if (home/key).is_file() and (value := (home/key).read_text()) in values:
-            env["CLAWCUT_"+key.upper()] = value
-    if connect and shutil.which("node") and (BINARY.parent/"model.js").is_file():
-        env["CLAWCUT_SERVICES"] = str(BINARY.parents[1]/"desktop"/"studio-services.mjs")
-    env["CLAWCUT_DIRECT"] = "1" if direct else "0"
-    env["CLAWCUT_AGENT_MODEL"] = model or ""
-    env["CLAWCUT_AGENT_HOST"] = str(BINARY.parents[1]/"desktop"/"studio-agent.mjs")
-    args = [BINARY]
-    if connect:
-        args.append("--connect")
-        if not (session/"opened").exists():
-            print("MCP command", json.dumps([str(BINARY), "--mcp", str(session)]), flush=True)
     picker = None
-    with studio_audio.monitor(session, root, shared, original["assets"], library), subprocess.Popen(args, env=env) as app:
-        while app.poll() is None:
+    with studio_audio.monitor(session, root, shared, original["assets"], library):
+        print(json.dumps(dict(manifest=str(root/filename), library=str(shared or ""))), flush=True)
+        while not stopped.wait(.01):
             if (session/"watch").is_file():
                 preview = session/(str(UUID((session/"watch").read_text()))+".mp4")
                 (session/"watch").unlink()
@@ -427,10 +405,6 @@ def window(project, session, connect, capture, shared, imports, model, direct):
                     subprocess.Popen(["ffplay", "-v", "error", "-autoexit", "-window_title",
                                       "Clawcut preview", "-protocol_whitelist", "file", str(preview)],
                                      stdin=subprocess.DEVNULL)
-            for key in ("theme", "resolution"):
-                if (session/key).exists():
-                    publish(home/key, (session/key).read_bytes())
-                    (session/key).unlink(missing_ok=True)
             for request in session.glob("work-*"):
                 try:
                     request_id = UUID(request.name[5:])
@@ -440,7 +414,7 @@ def window(project, session, connect, capture, shared, imports, model, direct):
                 try:
                     job = json.loads(request.read_bytes())
                     response = media_job(root, session, original, pending, job,
-                                         stopped=lambda: stop.exists() or app.poll() is not None)
+                                         stopped=lambda: stop.exists() or stopped.is_set())
                 except InterruptedError:
                     response = {"status": "cancelled"}
                 except Exception as exc:
@@ -454,7 +428,7 @@ def window(project, session, connect, capture, shared, imports, model, direct):
                     stop.unlink(missing_ok=True)
             if picker is None and (session/"import").exists():
                 (session/"import").unlink()
-                picker = subprocess.Popen([sys.executable, "-m", "backend.studio", "--pick-file"],
+                picker = subprocess.Popen([sys.executable, "-E", "-s", "-B", "-m", "backend.studio", "--pick-file"],
                                           stdout=subprocess.PIPE, text=True)
             if picker is not None and picker.poll() is not None:
                 with picker:
@@ -471,65 +445,46 @@ def window(project, session, connect, capture, shared, imports, model, direct):
                     response = b"null"
                 request.unlink()
                 publish(session/"transfer-result", response)
-            for op in ("export", "frame"):
-                path = session/(op+".json")
-                if not path.exists():
-                    continue
+            path = session/"frame.json"
+            if path.exists():
                 path.replace(session/"job.json")
                 audition = 0
                 try:
                     job = json.loads((session/"job.json").read_bytes())
+                    if job["op"] != "frame":
+                        raise ValueError("Expected a preview frame")
                     audition = job.get("audition", 0)
-                    result = service(root, session, original, job)
-                    if result:
-                        publish(session/"result", result.encode())
+                    service(root, session, original, job)
                 except Exception as exc:
                     print(exc, file=sys.stderr)
-                    if op == "frame":
-                        publish(session/"error", str(audition).encode())
-                    else:
-                        publish(session/"result", b"export failed")
+                    publish(session/"error", str(audition).encode())
             item = pending.popleft() if pending else None
             if item is not None:
                 try:
                     thumbnail(item[0], session, item[1], item[2])
                 except (OSError, ValueError, subprocess.SubprocessError):
                     publish(session/f"thumb-{item[1]}.rgba", b"")
-            time.sleep(.01)
     if picker is not None:
         with picker:
             picker.terminate()
-    return app.returncode
 
 
-def main():
-    parser = argparse.ArgumentParser()
-    parser.add_argument("project", type=Path)
-    parser.add_argument("--global-assets", type=Path, help="Override the shared library for this session")
-    parser.add_argument("--new", action="store_true", help="Create a new empty project folder")
-    parser.add_argument("--import", dest="imports", action="append", default=[], type=Path)
-    parser.add_argument("--direct", action="store_true", help="Allow direct MCP commands for this window")
-    parser.add_argument("--connect", action="store_true", help="Enable local MCP for this session")
-    parser.add_argument("--openclaw", metavar="MODEL", help="Enable local OpenClaw through OpenShell")
-    parser.add_argument("--capture", type=Path, help="Capture window frames in a new folder")
-    args = parser.parse_args()
-    if args.new:
-        args.project.mkdir(mode=0o700)
-        doc = dict(version=1, name=args.project.name[:100], assets=[], clips=[], portrait=False, notes=[], markers=[])
-        (args.project/"project.json").write_text(json.dumps(doc), encoding="utf8")
-    if args.capture:
-        args.capture.mkdir(mode=0o700)
-    with tempfile.TemporaryDirectory(prefix="clawcut-studio-") as tmp:
-        try:
-            shared = studio_files.global_directory(args.global_assets)
-        except (OSError, ValueError):
-            # An offline shared drive should never prevent local editing.
-            shared = None
-        return launch(args.project.resolve(strict=True), Path(tmp), args.connect, args.capture, shared, args.imports, args.openclaw, args.direct)
+def watch_editor(stopped):
+    # Blood closes its pipe on switch or quit. EOF also covers a crashed editor.
+    try:
+        os.read(sys.stdin.fileno(), 1)
+    finally:
+        stopped.set()
 
 
 if __name__ == "__main__":
     if sys.argv[1:] == ["--pick-file"]:
         pick_file()
+    elif sys.argv[1:] == ["--worker"]:
+        job = json.loads(sys.stdin.buffer.readline())
+        stopped = threading.Event()
+        threading.Thread(target=watch_editor, args=(stopped,), daemon=True).start()
+        worker(Path(job["session"]), job["open"], stopped)
     else:
-        sys.exit(main())
+        # Keep existing developer commands working during the migration.
+        os.execve(BINARY, [str(BINARY), *sys.argv[1:]], dict(os.environ, CLAWCUT_PYTHON=sys.executable))

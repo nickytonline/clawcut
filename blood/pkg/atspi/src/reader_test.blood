@@ -1,0 +1,69 @@
+namespace atspi
+
+priv enum Example { Press }
+
+priv fn controls(visible: bool, mut v: ui.View<Example>) {
+    v.col("row", ui.Box {}) { mut v =>
+        v.button("first", "First", .Press)
+        v.button("disabled", "Unavailable", .Press)
+        v.describe(ui.DISABLED, "")
+        if visible { v.button("last", "Last", .Press) }
+    }
+}
+
+priv fn remove(mut visible: bool, move msg: Example, move cmds: ui.Cmds<Example>) -> ui.Cmds<Example> {
+    visible = false
+    move cmds
+}
+
+test "AT-SPI uses the committed scene and rejects inactive, ambiguous and retired targets" {
+    let scene = ui.Scene.open<Example>(64, 480.0, 320.0)
+    scene.prefer(.Instant)
+    let sh = ui.FakeShell {}
+    let visible = true
+    let _ = scene.step_with(visible, mut sh, ui.OutlineText {}, controls)
+    let row = ui.Id.root().child("row")
+    let last = row.child("last")
+    let blocked = row.child("disabled")
+    assert scene.a11y.node(blocked).is_some()
+    assert request(scene, true, blocked.bits, 0).is_none()
+    assert request(scene, true, 0, blocked.bits).is_none()
+    assert request(scene, false, last.bits, 0).is_none()
+    assert request(scene, true, last.bits, last.bits).is_none()
+    assert request(scene, true, 0, 0).is_none()
+    let .Some(event) = request(scene, true, 0, last.bits) else { assert false; return }
+    scene.input_with(mut visible, event, controls, remove)
+    let _ = scene.step_with(visible, mut sh, ui.OutlineText {}, controls)
+    assert scene.focused() == last && visible
+    let .Some(press) = request(scene, true, last.bits, 0) else { assert false; return }
+    scene.input_with(mut visible, press, controls, remove)
+    let _ = scene.step_with(visible, mut sh, ui.OutlineText {}, controls)
+    assert !visible && request(scene, true, last.bits, 0).is_none()
+}
+
+test "AT-SPI disabled controls stay in the tree while Tab skips them" {
+    let scene = ui.Scene.open<Example>(64, 480.0, 320.0)
+    scene.prefer(.Instant)
+    let sh = ui.FakeShell {}
+    let visible = true
+    let row = ui.Id.root().child("row")
+    let _ = scene.step_with(visible, mut sh, ui.OutlineText {}, controls)
+    for key in ["first", "last"] {
+        scene.input_with(mut visible, .Key { key: .Tab }, controls, remove)
+        let _ = scene.step_with(visible, mut sh, ui.OutlineText {}, controls)
+        assert scene.focused() == row.child(key)
+    }
+    scene.input_with(mut visible, .Activate { id: row.child("disabled") }, controls, remove)
+    assert visible
+}
+
+test "AT-SPI a closed reader is inert and can be closed twice" {
+    provide { Native } {
+        let reader = Reader.closed()
+        let scene = ui.Scene.open<Example>(64, 480.0, 320.0)
+        assert !reader.is_open() && reader.poll(scene, true).is_none()
+        reader.close()
+        reader.close()
+        assert !reader.is_open()
+    }
+}

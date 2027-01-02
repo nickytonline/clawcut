@@ -1,0 +1,156 @@
+namespace studio
+
+// Opening a flag or summary starts (or resumes) a draft. Moving to another
+// note keeps unfinished drafts by ID. Save and Cancel return to Selected.
+pub enum NoteSelection { None, Selected { id: str }, Editing { id: str } }
+pub enum NoteEvent {
+    Open, Cancel, Save, Remove, Focus
+    TogglePin
+    End { value: str }
+    Status { value: str }
+    Edit { change: ui.FieldChange }
+    Compose { event: DraftEvent }
+}
+pub struct NoteDraft {
+    id: str
+    original: str
+    previous: str
+    field: ui.TextField = ui.TextField {}
+    status: str
+    focus: DraftFocus = .Away
+    viewport: DraftViewport = .Caret
+    paste: Option<ui.FieldChange> = .None
+}
+pub struct Notes {
+    form: NoteForm = NoteForm {}
+    selection: NoteSelection = .None
+    drafts: Vec<NoteDraft> = []
+    reveal: Option<str> = .None
+    show_notice: bool = true
+}
+
+priv fn current_note(notes: Notes) -> str {
+    match notes.selection { .None => "", .Selected { id } => id.clone(), .Editing { id } => id.clone() }
+}
+
+priv fn editing_note(notes: Notes, key: str) -> bool {
+    notes.selection is .Editing { id } && key == id
+}
+
+priv fn note_index(cut: clawcut.Cut, id: str) -> Option<u64> {
+    for i in 0..cut.notes.len() { if cut.notes[i].id == id { return .Some(i) } }
+    .None
+}
+
+priv fn note_draft(notes: Notes, id: str) -> Option<u64> {
+    for i in 0..notes.drafts.len() { if notes.drafts[i].id == id { return .Some(i) } }
+    .None
+}
+
+priv fn note_frame(cut: clawcut.Cut, starts: Vec<i64>, note: clawcut.Note) -> i64 {
+    if note.clip is .Some(id) { return starts.get(clawcut.clip_index(cut.clips, id)) ?? note.at }
+    note.at
+}
+
+priv fn reconcile_notes(mut notes: Notes, cut: clawcut.Cut) {
+    notes.drafts.retain { d => note_index(cut, d.id).is_some() }
+    if note_index(cut, current_note(notes)).is_none() {
+        notes.selection = .None
+        notes.reveal = .None
+    }
+}
+
+priv fn open_note(mut s: Editor, index: u64) {
+    let plan = clawcut.plan(s.project.cut.clips, s.project.assets)
+    let at = note_frame(s.project.cut, plan.starts, s.project.cut.notes[index])
+    let note = s.project.cut.notes[index]
+    let key = note.id.clone()
+    for d in mut s.notes.drafts {
+        d.focus = .Away
+        d.paste = .None
+    }
+    // A summary with no pending edits can change status directly.
+    s.notes.drafts.retain { d => d.id == key || d.field.value != d.original || d.status != d.previous }
+    if note_draft(s.notes, key).is_none() {
+        let d = NoteDraft { id: key.clone(), original: note.text.clone(), previous: note.status.clone(), status: note.status.clone() }
+        set_question(mut d.field, note.text)
+        s.notes.drafts.push(move d)
+    }
+    s.notes.selection = .Editing { id: key.clone() }
+    s.notes.reveal = .Some(key.clone())
+    s.left = true
+    s.playback = .Paused
+    act(mut s, .Library { tab: .Notes })
+    seek(mut s, at)
+}
+
+priv fn finish_note(mut notes: Notes, key: str) {
+    notes.drafts.retain { d => d.id != key }
+    notes.selection = .Selected { id: key.clone() }
+    notes.reveal = .Some(key.clone())
+}
+
+priv fn commit_note(mut s: Editor, key: str, move next: clawcut.Cut, message: str, modified: bool = false) {
+    if next.notes.len() > 500 { s.status = "Project limit reached"; return }
+    let errors = clawcut.validate(next, s.project.assets)
+    if !errors.is_empty() { s.status = errors[0].clone(); return }
+    if editing_note(s.notes, key) { finish_note(mut s.notes, key) }
+    remember(mut s)
+    changed(mut s, move next, message)
+    if modified && s.notes.show_notice { s.popup = .Reopened { suppress: false } }
+}
+
+priv fn save_note(mut s: Editor, index: u64, draft: u64) {
+    let note = s.project.cut.notes[index]
+    let d = s.notes.drafts[draft]
+    if d.paste.is_some() || !d.field.marked_line.is_empty() { return }
+    if d.original != note.text || d.previous != note.status {
+        s.status = "Note changed. Copy your draft before cancelling."
+        return
+    }
+    let text = d.field.value.trim()
+    if text.is_empty() || utf16_units(text) > 1500 { s.status = "Enter 1–1,500 characters."; return }
+    let modified = text != note.text
+    if !modified && d.status == note.status {
+        let key = note.id.clone()
+        finish_note(mut s.notes, key)
+        return
+    }
+    let next = s.project.cut.clone()
+    next.notes[index].text = text.clone()
+    next.notes[index].status = if modified { "open" } else { d.status.clone() }
+    let key = note.id.clone()
+    commit_note(mut s, key, move next, "Saved note", modified)
+}
+
+priv fn note_action(mut s: Editor, id: str, move event: NoteEvent) {
+    if !(s.popup is .Closed) || s.storage != .Idle || s.full { return }
+    let index = note_index(s.project.cut, id) ?? return
+    if event is .Open { open_note(mut s, index); return }
+    if !s.left || s.tab != .Notes { return }
+    if event is .Remove {
+        let next = s.project.cut.clone()
+        let _ = next.notes.remove(index) ?? return
+        commit_note(mut s, id, move next, "Removed note")
+        return
+    }
+    let draft = note_draft(s.notes, id)
+    if event is .Status { value } {
+        if value != "open" && value != "addressed" && value != "accepted" { return }
+        if draft is .Some(i) { s.notes.drafts[i].status = value.clone(); return }
+        if s.project.cut.notes[index].status == value { return }
+        let next = s.project.cut.clone()
+        next.notes[index].status = value.clone()
+        commit_note(mut s, id, move next, "Changed note status")
+        return
+    }
+    if !editing_note(s.notes, id) { return }
+    let i = draft ?? return
+    match move event {
+        .Cancel => finish_note(mut s.notes, id),
+        .Save => save_note(mut s, index, i),
+        .Edit { change } => edit_note(mut s.notes.drafts[i], move change),
+        .Compose { event } => compose_note(mut s.notes.drafts[i], event),
+        _ => {},
+    }
+}

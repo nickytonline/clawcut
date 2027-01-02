@@ -1,0 +1,111 @@
+namespace studio
+
+// The native menu owns presentation. Only Blood owns commands.
+// Tags are one-based positions in this window's fixed list. No project data,
+// file paths or callbacks cross the boundary.
+@derive(std.Json)
+priv struct BarLabel {
+    group: str = "File"
+    title: str
+    key: str = ""
+    shift: bool = false
+    divider: bool = false
+}
+
+priv struct BarItem { label: BarLabel, action: Action }
+
+priv fn application_items(s: Editor) -> Vec<BarItem> {
+    let items = Vec.new<BarItem>()
+    for item in project_commands(s) {
+        let label = BarLabel { title: item.title.clone(), divider: item.divider }
+        match item.action {
+            .Leave { target: .New } => label.key = "n",
+            .Leave { target: .Open } => label.key = "o",
+            .Save => label.key = "s",
+            .SaveCopy => {},
+            .Tool { tool: .Preferences } => {
+                items.push(BarItem { label: BarLabel { title: "Global settings…", key: ",", divider: true },
+                    action: .Setup { event: .Global } })
+                label.divider = false
+            },
+            .Tool { tool: .Summary } => {},
+            .Setup { event: .Logs } => { label.group = "View"; label.key = "l"; label.shift = true },
+            _ => continue,
+        }
+        items.push(BarItem { label, action: item.action.clone() })
+    }
+    items.push(BarItem { label: BarLabel { title: "Add media…", key: "i", divider: true }, action: .Import })
+    items.push(BarItem { label: BarLabel { title: "Export video…", key: "e" }, action: .Export })
+    items.push(BarItem { label: BarLabel { group: "Help", title: "Keyboard shortcuts", key: "/" },
+        action: .Tool { tool: .Shortcuts } })
+    move items
+}
+
+priv fn menu_labels(items: Vec<BarItem>) -> str {
+    let labels = Vec.new<BarLabel>()
+    for item in items { labels.push(item.label.clone()) }
+    std.json.encode(labels)
+}
+
+priv fn control_chord(label: BarLabel) -> str {
+    if label.key.is_empty() { return "" }
+    let modifier = if label.shift { "Ctrl+Shift+" } else { "Ctrl+" }
+    "$modifier${std.text.upper(label.key)}"
+}
+
+priv fn windows_caption(label: BarLabel) -> str {
+    if label.key.is_empty() { return label.title.clone() }
+    "${label.title}\t${control_chord(label)}"
+}
+
+priv fn windows_menu(host: u64, items: Vec<BarItem>) needs { AppIdentity } {
+    if std.os.target() != .Windows { return }
+    AppIdentity.remove_menu()
+    for i in 0..items.len() {
+        let label = items[i].label
+        let group: u32 = match label.group { "File" => 0, "View" => 1, "Help" => 2, _ => 3 }
+        let caption = windows_caption(label)
+        if AppIdentity.add_menu(i.to_u32()+1, group, if label.divider { 1 } else { 0 }, std.bytes.of_str(caption)) == 0 {
+            AppIdentity.remove_menu()
+            return
+        }
+    }
+    AppIdentity.attach_menu(host)
+}
+
+// Compute availability before pumping events and recheck on delivery.
+// Do not compile a timeline plan or allocate a new menu on every frame.
+priv fn menu_enabled(s: Editor, action: Action) -> bool {
+    s.popup is .Closed && bar_available(s) && command_enabled(s, action)
+}
+
+priv fn bar_available(s: Editor) -> bool {
+    s.storage == .Idle && s.popup is .Closed | .Menu { target: .Bar { .. }, .. } && s.work is .Idle &&
+        s.review is .Idle && s.workspace.resize is .Idle && !scrubbing(s)
+}
+
+priv fn command_enabled(s: Editor, action: Action) -> bool {
+    match action {
+        .Leave { target: .New } | .Leave { target: .Open } | .Tool { .. } => s.chat is .Idle,
+        .Save | .SaveCopy | .Setup { event: .Global } | .Setup { event: .Logs } => true,
+        .Import => s.worker == .Running,
+        .Export => s.worker == .Running && !s.project.cut.clips.is_empty(),
+        _ => false,
+    }
+}
+
+priv fn menu_mask(s: Editor, items: Vec<BarItem>) -> u32 {
+    let mask = 0u32
+    if items.len() > 32 { return 0 }
+    for i in 0..items.len() {
+        if menu_enabled(s, items[i].action) { mask = mask | (1u32 << i.to_u32()) }
+    }
+    mask
+}
+
+priv fn menu_selection(s: Editor, items: Vec<BarItem>, tag: u32, revision: i64) -> Option<Action> {
+    if tag == 0 || tag > 32 || tag.to_u64() > items.len() || revision != s.rev { return .None }
+    let item = items[tag.to_u64()-1]
+    if !menu_enabled(s, item.action) { return .None }
+    .Some(item.action.clone())
+}

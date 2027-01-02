@@ -1,0 +1,96 @@
+namespace studio
+
+priv fn model_trigger(dock: Dock) -> ui.Id {
+    composer_id(dock).child("actions").child("models").child("hit")
+}
+
+// Closed -> ModelPicker -> Closed for cancel/current choice, Saving for
+// local or fixed API choices, or Models for management, consent and failures.
+// The fixed API option follows the validated catalog. Give it a stable
+// identity even if a pending catalog completes while the menu is open.
+priv fn model_focus(mut cmds: ui.Cmds<Action>, s: Editor, index: Option<u64>) {
+    let row = 0u64
+    let count = 0u64
+    if s.models is .Ready { names } | .SaveFailed { names } {
+        count = names.len()
+        for i in 0..count { if names[i] == s.model { row = i } }
+    }
+    if s.model == API_CHOICE { row = count }
+    else if count == 0 { row = count+1 }
+    row = std.num.min(index ?? row, count+1)
+    let paper = ui.Id.root().child("workspace").child("models").child("anchor").child("paper")
+    let key = if row == count+1 { "manage" } else if row == count { "api" } else { "row-$row" }
+    cmds.focus(paper.child("list").child(key).child("hit"))
+}
+
+priv fn highlight_model(index: u64) -> Action {
+    .Setup { event: .Models { event: .Highlight { index } } }
+}
+
+priv fn model_option(mut v: ui.View<Action>, s: Editor, name: str, i: u64, count: u64) {
+    let manage = i == count
+    let selected = !manage && s.model == name
+    let title = if manage { "Manage models…" } else { "${provider_name(provider_for(name))} · ${id_for(name)}" }
+    let action = if manage { Action.Setup { event: .Agent } }
+        else { Action.Setup { event: .Models { event: .Choose { name: name.clone() } } } }
+    let key = if manage { "manage" } else if name == API_CHOICE { "api" } else { "row-$i" }
+    v.stack(key, ui.Box { h: fixed(31.0), style: paint(mut v, s, if selected { SELECTED } else { WHITE }, 4.0) }) { mut v =>
+        v.row("face", ui.Box { h: .Fill, align: .Center, gap: 6.0, pad: ui.Insets.xy(7.0, 0.0) }) { mut v =>
+            if selected || manage { icon(mut v, s, if manage { "Settings" } else { "Check" }, 14.0) }
+            else { v.rect("indent", ui.Box { w: fixed(14.0) }) }
+            v.text_box("name", title, .Fill, fixed(16.0), v.style(ui.Style { font: face(12.0, 1), color: ink(s, TEXT), clip_children: true }))
+        }
+        hit(mut v, if selected { "$title, selected" } else { title.clone() }, action.clone())
+        v.on_key(.Enter, ui.Mods {}, action.clone())
+        v.on_key(.Space, ui.Mods {}, move action)
+        v.on_key(.Down, ui.Mods {}, highlight_model(if manage { 0 } else { i+1 }))
+        v.on_key(.Up, ui.Mods {}, highlight_model(if i == 0 { count } else { i-1 }))
+        v.on_key(.Home, ui.Mods {}, highlight_model(0))
+        v.on_key(.End, ui.Mods {}, highlight_model(count))
+    }
+}
+
+priv fn model_picker(mut v: ui.View<Action>, s: Editor) {
+    let g = geometry(s, v.width(), v.height())
+    let dock = s.workspace.dock
+    let left = if dock == .Left { 23.0 } else { v.width()-g.agent.size+23.0 }
+    let width = g.agent.size-46.0
+    let bottom = v.height()-59.0-if dock == .Above { g.timeline.size } else { 0.0 }
+    let count = match s.models {
+        .Ready { names } | .SaveFailed { names } | .Saving { names, .. } => names.len(),
+        _ => 0u64,
+    }
+    let notice = if s.models is .Checking { .. } { "Checking models…" }
+        else if count == 0 { "No ${provider_name(s.provider_tab)} models available" }
+        else if !s.model.is_empty() && !model_ready(s) && !(s.models is .Saving { .. }) { "Current model unavailable" }
+        else { "" }
+    let rows = count+if notice.is_empty() { 2 } else { 3 }
+    let height = std.num.min(bottom-6.0, 8.0+std.num.min(rows, 9u64).to_f32()*31.0)
+    v.stack("models", ui.Box { h: .Fill, style: v.style(ui.Style { overlay: true }) }) { mut v =>
+        v.key(.Escape, ui.Mods {}, .Dismiss)
+        v.key(.Tab, ui.Mods {}, .Dismiss)
+        v.key(.Tab, ui.Mods { shift: true }, .Dismiss)
+        v.button_box("dismiss", "Close model choices", .Fill, .Fill,
+            v.style(ui.Style { bg: color(TRANSPARENT), color: color(TRANSPARENT) }), .Dismiss)
+        v.col("anchor", ui.Box { h: .Fill, pad: ui.Insets { left, top: bottom-height } }) { mut v =>
+            let style = v.style(ui.Style { bg: ink(s, WHITE), border: ink(s, OUTLINE), border_w: 1.0,
+                shadow_alpha: 0.24, shadow_blur: 12.0, shadow_dy: 4.0, radius: 7.0 })
+            v.col("paper", ui.Box { w: fixed(width), h: fixed(height), pad: ui.Insets.all(4.0), style }) { mut v =>
+                v.describe_dialog()
+                v.scroll("list", ui.Box { h: .Fill }) { mut v =>
+                    if !notice.is_empty() {
+                        v.row("status", ui.Box { h: fixed(31.0), align: .Center, pad: ui.Insets.xy(7.0, 0.0) }) { mut v =>
+                            label(mut v, s, notice, 12.0, 0, DIM)
+                        }
+                    }
+                    if s.models is .Ready { names } | .SaveFailed { names } | .Saving { names, .. } {
+                        for i in 0..count { model_option(mut v, s, names[i], i, count+1) }
+                    }
+                    model_option(mut v, s, API_CHOICE, count, count+1)
+                    model_option(mut v, s, "", count+1, count+1)
+                }
+            }
+            v.on_input(|move _e| .Take)
+        }
+    }
+}

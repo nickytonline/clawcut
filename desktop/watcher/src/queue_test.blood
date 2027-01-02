@@ -1,0 +1,132 @@
+namespace watcher
+
+test "watcher routes only replaceable views to the module" {
+    assert classify("studio/src/view.blood") == .Frame
+    assert classify("studio\\src\\tracks.blood") == .Frame
+    assert classify("studio/src/skill_settings.blood") == .Host
+    assert classify("dev/module.c") == .Host
+    assert classify("src/timeline.blood") == .Resources
+    assert classify("studio/icons.png") == .Resources
+    assert classify("pkg/atspi/bridge.c") == .Resources
+    assert classify("pkg/atspi/build.sh") == .Resources
+    assert classify("package.lock") == .Resources
+    for p in [".blood/cache/source.blood", "studio/src/.view.blood", "studio/src/view.blood~"] {
+        assert classify(p) == .Ignore
+    }
+    assert build_scope(.Frame, true, false, 31) == .Frame
+    assert build_scope(.Frame, true, false, 32) == .Host
+    assert build_scope(.Frame, true, true, 0) == .Host
+    assert build_scope(.Frame, false, false, 0) == .Resources
+}
+
+test "watcher coalesces saves, serializes builds and waits for the editor" {
+    let q = Queue {}
+    advance(mut q, .Built, 0)
+    advance(mut q, .Restart, 0)
+    assert q.phase == .Idle
+    advance(mut q, .Save { scope: .Host }, 0)
+    advance(mut q, .Save { scope: .Frame }, 100)
+    advance(mut q, .Tick, 249)
+    assert q.phase == .Settling
+    advance(mut q, .Tick, 250)
+    assert q.phase == .Building && q.current == .Host
+    advance(mut q, .Save { scope: .Resources }, 251)
+    advance(mut q, .Restart, 260)
+    advance(mut q, .Save { scope: .Frame }, 270)
+    advance(mut q, .Tick, 500)
+    assert q.phase == .Restarting && q.current == .Host
+    advance(mut q, .Built, 510)
+    advance(mut q, .Tick, 511)
+    assert q.phase == .Building && q.current == .Resources
+}
+
+test "watcher retains failed scope, supports retry and ignores late completion" {
+    let q = Queue {}
+    advance(mut q, .Save { scope: .Resources }, 0)
+    advance(mut q, .Tick, 150)
+    advance(mut q, .Error, 160)
+    advance(mut q, .Tick, 500)
+    assert q.phase == .Failed
+    advance(mut q, .Save { scope: .Frame }, 500)
+    advance(mut q, .Tick, 650)
+    assert q.current == .Resources
+    advance(mut q, .Save { scope: .Host }, 655)
+    advance(mut q, .Error, 660)
+    advance(mut q, .Tick, 805)
+    assert q.current == .Resources
+    advance(mut q, .Close, 820)
+    advance(mut q, .Built, 840)
+    advance(mut q, .Save { scope: .Host }, 850)
+    assert q.phase == .Closed && q.pending == .Ignore
+}
+
+test "the macOS watcher links the native panel helper" {
+    if std.os.target() != .MacOs { return }
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("clawcut-panels") ?? { assert false; return }
+        defer tmp.close_quiet()
+        let root = std.sys.Fs.resolve("../..") ?? { assert false; return }
+        let bin = std.sys.Fs.resolve(tmp.path()) ?? { assert false; return }
+        let job = panels(root, bin) ?? { assert false; return }
+        let out = std.sys.Process.run(command(job)) ?? { assert false; return }
+        if !(out.status is .Code { code: 0 }) { std.sys.Stdio.eprintln(out.stderr) }
+        assert out.status is .Code { code: 0 }
+        assert std.sys.Fs.exists("$bin/clawcut-panels")?
+    }
+}
+
+test "host restarts keep the worker executable" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("clawcut-worker") ?? { assert false; return }
+        defer tmp.close_quiet()
+        let dir = tmp.path()
+        let fd = std.sys.Fs.open_mode_os(std.path.OsPath.from_str("$dir/worker"), .CreateNew, 0o700) ?? { assert false; return }
+        assert (try std.sys.Fs.close(move fd)).is_ok()
+        assert copy("$dir/worker", "$dir/next")
+        if std.os.target() != .Windows {
+            assert ((std.sys.Fs.stat("$dir/next") ?? { assert false; return }).mode.to_u32() & 0o100) != 0
+        }
+    }
+}
+
+test "watcher prepares a new host with platform resources on restart" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("clawcut-host") ?? { assert false; return }
+        defer tmp.close_quiet()
+        let dir = tmp.path()
+        let root = std.sys.Fs.resolve("../..") ?? { assert false; return }
+        let session = Session { root: root.clone(), dir: dir.clone(), home: dir.clone(), project: "", active: dir.clone() }
+        for file in ["icons.json", "icons.rgba", executable("clawcut-panels"), executable("clawcut-preview"), executable("clawcut-transcripts")] {
+            assert text("$dir/$file", "fixture")
+        }
+        if std.os.target() == .Linux { assert text("$dir/libblood-atspi.so", "reader fixture") }
+        assert plan(session, .Host).is_some()
+        let reader = "$dir/0/out/libblood-atspi.so"
+        if std.os.target() == .Linux {
+            assert std.sys.Fs.read_text(reader)? == "reader fixture"
+        } else { assert !std.sys.Fs.exists(reader)? }
+        let icon = "$dir/0/out/icon.png"
+        if std.os.target() == .MacOs {
+            assert std.sys.Fs.read(icon)? == std.sys.Fs.read("$root/desktop/icons/icon.png")?
+        } else { assert !std.sys.Fs.exists(icon)? }
+    }
+}
+
+test "the native watcher sees an atomic save inside a subdirectory" {
+    provide { std.sys.Host, std.os.Libc } {
+        let tmp = std.r#test.TempDir.with_prefix("clawcut-watch") ?? { assert false; return }
+        defer tmp.close_quiet()
+        let dir = std.sys.Fs.resolve(tmp.path()) ?? { assert false; return }
+        assert (try std.sys.Fs.make_dir_all("$dir/studio/src")).is_ok()
+        let files = watch.Watch.open(watch.Config.new()) ?? { assert false; return }
+        defer files.close()
+        assert files.attach(dir).is_some()
+        assert text("$dir/studio/src/view.blood", "saved")
+        let end = std.sys.Clock.now()+5000000000
+        let scope = Scope.Ignore
+        while scope == .Ignore && std.sys.Clock.now() < end {
+            scope = changes(mut files, dir, 100) ?? { assert false; return }
+        }
+        assert scope == .Frame
+    }
+}

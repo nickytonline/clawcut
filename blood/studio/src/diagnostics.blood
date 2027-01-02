@@ -1,0 +1,230 @@
+namespace studio
+
+// Only closed event names and local counters can enter the public snapshot.
+// Chat text, provider payloads, worker output, paths and credentials never do.
+@derive(Copy, Eq)
+pub enum Diagnostic {
+    Opened, Ready, Stopped, Requested, Answered, Failed, Cancelled
+    Submitted, Completed, Unavailable, MediaCancelled, Approved, Declined, Invalidated, Denied, WebCheck
+}
+
+@derive(std.Json)
+pub struct LogEntry {
+    time: u64
+    level: str
+    event: str
+    @std.Json(omit_empty)
+    request: Option<u64>
+    @std.Json(omit_empty)
+    durationMs: Option<u64>
+}
+
+// Only the structured event enters the clipboard or metadata archive.
+// Private details expire with their live row, including on Clear view.
+pub struct LiveEvent { id: u64, entry: LogEntry, detail: str }
+pub struct SandboxLine { id: u64, line: str, denied: bool }
+
+pub struct Diagnostics {
+    level: str = "info"
+    override_level: str = ""
+    now: u64 = 0
+    wall_ms: u64 = 0
+    serial: u64 = 0
+    entries: Vec<LiveEvent> = []
+    pending: Vec<LogEntry> = []
+    archive_failed: bool = false
+    sandbox: Vec<SandboxLine> = []
+    lines: Vec<str> = []
+    raw_failed: bool = false
+    source: LogSource = .Offline
+    isolation: Isolation = .Idle
+}
+
+priv fn log_time(log: Diagnostics) -> u64 {
+    if log.wall_ms == 0 { log.now } else { log.wall_ms }
+}
+
+priv fn log_clock(mut log: Diagnostics) needs { std.sys.Clock } {
+    log.now = std.sys.Clock.now()/1000000
+    log.wall_ms = std.num.max(std.sys.Clock.wall().ns,0).to_u64()/1000000
+}
+
+priv fn levels() -> Vec<str> { ["trace", "debug", "info", "warn", "error", "fatal", "silent"] }
+
+priv fn log_level(log: Diagnostics) -> str {
+    if log.override_level.is_empty() { log.level.clone() } else { log.override_level.clone() }
+}
+
+priv fn log_rank(level: str) -> u64 {
+    match level { "trace" => 10, "debug" => 20, "info" => 30, "warn" => 40, "error" => 50, "fatal" => 60, _ => 100 }
+}
+
+priv fn record_event(mut log: Diagnostics, event: Diagnostic, request: Option<u64> = .None, duration: Option<u64> = .None, detail: str = "") {
+    let level = match event {
+        .Stopped | .Failed | .Unavailable => "error",
+        .Invalidated | .Denied => "warn",
+        .Submitted => "debug",
+        _ => "info",
+    }
+    if log_rank(level) < log_rank(log_level(log)) { return }
+    let name = match event {
+        .Opened => "project.opened", .Ready => "agent.ready", .Stopped => "worker.stopped",
+        .Requested => "request.started", .Answered => "request.completed", .Failed => "request.failed",
+        .Cancelled => "request.cancelled", .Submitted => "media.running", .Completed => "media.completed",
+        .Unavailable => "media.failed", .MediaCancelled => "media.cancelled", .Approved => "review.applied", .Declined => "review.declined",
+        .Invalidated => "review.stale", .Denied => "policy.denied", .WebCheck => "web.check",
+    }
+    let entry = LogEntry { time: log_time(log), level, event: name, request, durationMs: duration }
+    if log.entries.len() == 200 { let _ = log.entries.remove(0) ?? return }
+    log.serial += 1
+    log.entries.push(LiveEvent { id: log.serial, entry: entry.clone(), detail: prefix_chars(detail,8192) })
+    log.pending.push(move entry)
+}
+
+// One writer per window, a random filename per segment. Only rewrite the
+// current bounded segment. Clearing the live view leaves pending events alone.
+priv struct LogArchive { file: str = "", day: u64 = 0, body: str = "" }
+
+priv fn store_log(mut archive: LogArchive, home: str, time: u64, text: str, raw: bool) -> bool needs { std.sys.Fs, std.sys.Random } {
+    let folder = native_path(home, "logs")
+    if !(std.sys.Fs.exists(folder) ?? true) && !private_dir(folder) { return false }
+    if (std.sys.Fs.lstat(folder) ?? return false).kind != .Dir { return false }
+    let day = time/86400000
+    if archive.file.is_empty() || archive.day != day || archive.body.len()+text.len() > 65536 {
+        let key = (std.Uuid.v4() ?? return false).text()
+        archive.file = native_path(folder, if raw { "blood-openshell-$time-$key.log" } else { "blood-$time-$key.jsonl" })
+        archive.day = day
+        archive.body = ""
+    }
+    archive.body.push(text)
+    replace_permission(archive.file, archive.body)
+}
+
+priv fn flush_log(mut log: Diagnostics, mut archive: LogArchive, home: str) needs { std.sys.Fs, std.sys.Random } {
+    if log.pending.is_empty() { return }
+    let entries = std.mem.take(mut log.pending)
+    for entry in entries {
+        if !store_log(mut archive, home, entry.time, "${std.json.encode(entry)}\n", false) { log.archive_failed = true }
+    }
+}
+
+priv fn copy_events(log: Diagnostics, denials: bool = false) -> str {
+    let text = ""
+    for row in log.entries {
+        if !denials || row.entry.event == "policy.denied" { text.push("${std.json.encode(row.entry)}\n") }
+    }
+    move text
+}
+
+priv fn log_event(move action: LogAction) -> Action { .Setup { event:.Log { action:move action } } }
+
+priv fn diagnostic_page(mut v: ui.View<Action>, s: Editor) {
+    let log = s.diagnostics
+    let panel = s.setup.logs
+    let raw = panel.tab == .OpenShell
+    let narrow = v.width() < 570.0
+    let count = log_count(log,panel)
+    let body = v.style(ui.Style { font:face(13.0,0), color:ink(s,TEXT) })
+    if panel.task is .Clear { through } {
+        let source = if raw { "OpenShell" } else { "project" }
+        label(mut v,s,"Clear the $source log view?",16.0,2)
+        v.text_box("warning","This clears all entries on this tab, including filtered entries. Saved logs and chat history stay intact.",.Fill,.Hug,body)
+        v.row("decision",ui.Box {gap:8.0}) { mut v =>
+            button(mut v,s,"cancel","Cancel clearing logs","",log_event(.Cancel),86.0,32.0,"Cancel",SELECTED,OUTLINE)
+            button(mut v,s,"confirm","Clear the $source log view","",log_event(.ClearThrough { id: through }),130.0,32.0,"Clear view",WHITE,LINE)
+        }
+        return
+    }
+    if panel.task is .Confirm { kind, .. } {
+        label(mut v,s,"Export private text?",16.0,2)
+        let detail = if kind == .Raw { "Raw OpenShell lines can include private paths, commands and network addresses." }
+            else { "This export includes the available prompts and replies for the displayed events." }
+        v.text_box("warning","$detail Save only to a trusted folder. Check the file before sharing it.",.Fill,.Hug,body)
+        v.row("decision",ui.Box {gap:8.0}) { mut v =>
+            button(mut v,s,"cancel","Cancel private export","",log_event(.Cancel),86.0,32.0,"Cancel",SELECTED,OUTLINE)
+            button(mut v,s,"confirm","Export private text to a folder","",log_event(.Confirm),160.0,32.0,"Choose folder…",WHITE,LINE)
+        }
+        return
+    }
+    if log_busy(panel) { label(mut v,s,"Choose a folder for a new log file…"); return }
+    v.row("tabs",ui.Box { align:.Center,gap:8.0 }) { mut v =>
+        for tab in [LogTab.Project, LogTab.OpenShell] {
+            let caption = if tab == .Project { "Project" } else { "OpenShell" }
+            button(mut v,s,if tab == .Project { "project" } else { "sandbox" },"Show $caption logs","",log_event(.Tab { tab }),
+                100.0,32.0,caption,if tab == panel.tab { SELECTED } else { WHITE },LINE)
+        }
+        v.rect("space",ui.Box {w:.Fill})
+        button(mut v,s,"filter","Filter policy denials","",log_event(.Filter),132.0,32.0,
+            if panel.denials { "Show all" } else { "Denials only" },if panel.denials { SELECTED } else { WHITE },LINE)
+    }
+    let stream = match log.source { .Offline => "offline", .Live { .. } => "live", .Ended => "stream ended", .Connecting => "starting" }
+    let hint = if raw { "OpenShell · $stream · Raw lines can contain private paths, commands and addresses." }
+        else { "UTC  ·  ${log_level(log)}  ·  Only private exports include prompts and replies." }
+    v.text_box("privacy",hint,.Fill,.Hug,v.style(ui.Style { font:face(12.0,1),color:ink(s,DIM) }))
+    if !raw {
+        v.row("isolation",ui.Box { gap:8.0, align:.Center }) { mut v =>
+            button(mut v,s,"check","Run isolation check","",log_event(.Check),160.0,31.0,
+                if checking_isolation(log) { "Checking…" } else { "Run isolation check" },CONTROL,LINE,14.0,can_check(s))
+            v.text_box("status",isolation_status(log),.Fill,.Hug,body)
+        }
+    }
+    v.row("actions", ui.Box { align: .Center, gap: 8.0 }) { mut v =>
+        let export = count > 0 && s.worker == .Running
+        if !raw {
+            button(mut v, s, "copy", "Copy project logs", "Copy", .Setup { event: .Copy { part: .Logs } },
+                if narrow { 78.0 } else { 110.0 },31.0,if narrow { "Copy" } else { "Copy logs" },CONTROL,LINE,14.0,count > 0)
+            button(mut v,s,"export","Export metadata without private text","",log_event(.Export { kind:.Events }),
+                if narrow { 76.0 } else { 100.0 },31.0,"Export…",CONTROL,LINE,14.0,export)
+        }
+        let caption = if raw { "Export raw logs…" } else { "Export with text…" }
+        button(mut v,s,"private",caption,"",log_event(.Export {kind:if raw { .Raw } else { .Conversation }}),
+            if narrow { 105.0 } else { 154.0 },31.0,if narrow { "Private…" } else { caption },WHITE,LINE,14.0,export)
+        v.rect("space",ui.Box { w:.Fill })
+        button(mut v, s, "clear", "Clear this live log view", "", .Setup { event: .ClearLogs },
+            if narrow { 66.0 } else { 96.0 }, 31.0, if narrow { "Clear" } else { "Clear view" }, WHITE, LINE, 14.0, can_clear(log,panel))
+    }
+    if s.setup.effect is .Copied { part: .Logs } { label(mut v, s, "Copied logs without private text.") }
+    if s.setup.effect is .CopyFailed { label(mut v, s, "Could not copy logs. Try again.") }
+    if panel.task is .Saved { path } { v.text_box("saved","Saved ${leaf_name(path)} in the chosen folder.",.Fill,.Hug,body) }
+    if panel.task is .Failed { label(mut v,s,"Export failed. Check the folder and try again.") }
+    if raw && log.raw_failed || !raw && log.archive_failed { label(mut v, s, "Some events could not be saved to disk.") }
+    line(mut v, s, "rule")
+    if count == 0 { label(mut v, s, "No events in this view.") }
+    v.scroll("events", ui.Box { h: .Fill, gap: 8.0 }) { mut v =>
+        let style = v.style(ui.Style { font: face(12.0,4), color: ink(s,TEXT) })
+        if raw {
+            for i in 0..log.sandbox.len() {
+                let item = log.sandbox[log.sandbox.len()-1-i]
+                if panel.denials && !item.denied { continue }
+                let short = prefix_chars(item.line,200)
+                let open = panel.expanded == .Some(item.id)
+                v.text_box("raw-${item.id}",if open { item.line } else { short },.Fill,.Hug,style)
+                if short.len() < item.line.len() {
+                    button(mut v,s,"expand-${item.id}","Expand OpenShell line","",log_event(.Expand { id:item.id }),96.0,27.0,if open { "Less" } else { "More" },WHITE,LINE)
+                }
+            }
+            return
+        }
+        for i in 0..log.entries.len() {
+            let item = log.entries[log.entries.len()-1-i]
+            let entry = item.entry
+            if panel.denials && entry.event != "policy.denied" { continue }
+            let request = if entry.request is .Some(id) { "   #$id" } else { "" }
+            let elapsed = if entry.durationMs is .Some(ms) { "   ${ms} ms" } else { "" }
+            let sec = (entry.time/1000).to_i64()
+            let time = "${two(sec/3600%24)}:${two(sec/60%60)}:${two(sec%60)}"
+            let row = "$time   ${entry.level}   ${entry.event}$request$elapsed"
+            if item.detail.is_empty() { v.item_styled(item.id,row,style); continue }
+            let open = panel.expanded == .Some(item.id)
+            let prompt = entry.event == "request.started" || entry.event == "policy.denied"
+            let caption = if open { "Hide text" } else if prompt { "Prompt" } else { "Reply" }
+            v.row("event-${item.id}",ui.Box { align:.Center, gap:6.0 }) { mut v =>
+                v.text_box("summary",row,.Fill,.Hug,style)
+                button(mut v,s,"detail","$caption for $row","",log_event(.Expand {id:item.id}),92.0,27.0,caption,WHITE,LINE,13.0)
+            }
+            if open { v.text_box("detail-${item.id}",item.detail,.Fill,.Hug,body) }
+        }
+    }
+    v.text_box("footer","Showing $count of the latest 200. Clearing this view keeps the archive and chat.",.Fill,.Hug,
+        v.style(ui.Style { font:face(12.0,1),color:ink(s,DIM) }))
+}

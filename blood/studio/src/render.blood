@@ -1,23 +1,33 @@
 namespace studio
 
-priv fn creative(name: str) -> bool { name == "propose_clip_edit" || name == "propose_composition" }
+priv fn creative(name: str) -> bool { name is "propose_clip_edit" | "propose_composition" | "preview_animation" }
+
+priv fn clip_render_problem(s: Editor, id: str) -> str {
+    let i = clawcut.clip_index(s.project.cut.clips, id)
+    if i >= s.project.cut.clips.len() { return "Choose an existing video or image." }
+    let clip = s.project.cut.clips[i]
+    if clip.frames < 1 || clip.frames > 300 || clip.asset.is_none() || clip.card.is_some() ||
+        clip.track != "video" || s.project.assets.len() >= 500 {
+        return "Choose an image or video up to 300 frames and leave room for a new asset."
+    }
+    for c in s.project.cut.clips {
+        if (c.linkedTo ?? "") == id { return "Unlink the clip audio before replacing its source." }
+    }
+    ""
+}
 
 priv fn preview_request(mut s: Editor, call: Call, raw: std.json.Value) -> Reply {
+    if !unique_keys(raw) || !conforms(raw, json(specification(call.name))) { return result("Invalid preview request.", true) }
     let steps = Vec.new<str>()
     if value(raw, "script").trim().is_empty() { return result("The program is empty.", true) }
-    if !s.services { return result("The offline OpenShell renderer requires the local project services.", true) }
+    if s.worker == .Stopped { return result(MEDIA_STOPPED, true) }
     steps.push("Render a temporary preview in offline OpenShell. Review it before applying.")
     if call.name == "propose_clip_edit" {
         let id = value(raw, "clipId")
         let i = clawcut.clip_index(s.project.cut.clips, id)
-        if i >= s.project.cut.clips.len() { return result("Choose an existing video or image.", true) }
+        let problem = clip_render_problem(s, id)
+        if !problem.is_empty() { return result(problem, true) }
         let clip = s.project.cut.clips[i]
-        if clip.frames > 300 || !clip.asset.is_some() || clip.track != "video" || s.project.assets.len() >= 500 {
-            return result("Choose an image or video up to 300 frames and leave room for a new asset.", true)
-        }
-        for c in s.project.cut.clips {
-            if (c.linkedTo ?? "") == id { return result("Unlink the clip audio before replacing its source.", true) }
-        }
         steps.push("Replace $id • ${clip.frames} frames")
         steps.push(value(raw, "description"))
     } else {
@@ -55,7 +65,16 @@ priv fn failure_info(s: Editor) -> Option<std.json.Value> {
     call.failure.clone()
 }
 
-priv fn render_ready(mut s: Editor, call: Call, data: std.json.Value, job_id: str) -> Reply {
+priv fn render_ready(mut s: Editor, call: Call, data: std.json.Value, job_id: str, source: Option<JobTurn> = .None) -> Reply {
+    let raw = call.arguments ?? return result("Missing proposal.", true)
+    let clip = value(raw, "clipId")
+    if value(raw, "revision") != s.version || s.version_rev != s.rev || !current_render(s, source, raw) ||
+        (call.name == "preview_animation") != !value(raw, "stillId").is_empty() ||
+        !(s.review is .Idle) || !(s.work is .Idle) {
+        s.watch = "discard"
+        return result("The project changed. Request a new preview.", true)
+    }
+    let turn: Option<u64> = if source is .Some(item) { .Some(item.id) } else { .None }
     let limit = value(data, "renderLimit")
     if !limit.is_empty() {
         let info = json(r#"{"adjustable":false,"resource":"fixed"}"#)
@@ -68,50 +87,142 @@ priv fn render_ready(mut s: Editor, call: Call, data: std.json.Value, job_id: st
         }
         let retry = call.clone()
         retry.failure = .Some(move info)
-        return review_command(mut s, retry, [value(data, "message"), "Adjust project limits or retry the preview."])
+        return review_command(mut s, retry, [value(data, "message"), "Adjust project limits or retry the preview."], turn)
     }
-    if !prop(data, "error").is_null() || !prop(data, "files").is_array() {
+    if !prop(data, "error").is_null() || !prop(data, "files").is_array() || value(data, "preview").is_empty() {
+        if turn.is_some() && value(data, "status") != "cancelled" {
+            let retry = call.clone()
+            retry.failure = .Some(json(r#"{"adjustable":false,"resource":"fixed"}"#))
+            let hint = if call.name == "propose_composition" {
+                "Check OpenShell before retrying the same program. The original append, replace or review choice still applies."
+            } else { "Retry the same program after checking OpenShell, or choose Keep editing to revise the request." }
+            return review_command(mut s, retry, ["The preview failed. Your cut is unchanged.", hint], turn)
+        }
         return result("Preview failed. Check OpenShell and the program, then retry.", true)
     }
-    let raw = call.arguments ?? return result("Missing proposal.", true)
     let args = json("{}")
     put(mut args, "revision", prop(raw, "revision"))
     put(mut args, "files", prop(data, "files"))
     put(mut args, "preview", prop(data, "preview"))
-    let clip = value(raw, "clipId")
-    if !clip.is_empty() { put(mut args, "clipId", string(clip)) }
-    let step = if clip.is_empty() { "Append the rendered scenes to the timeline." } else { "Replace clip $clip with the rendered version." }
-    review_command(mut s, Call { name: "install_preview", arguments: .Some(move args) }, ["Preview ready", step, "Only Apply changes writes the new footage to this project."])
+    if call.name == "propose_composition" && source is .Some(job) {
+        let reply = scene_preview(mut s, job, raw, mut args)
+        if reply.error { s.watch = "discard" }
+        return reply
+    }
+    let steps = Vec.new<str>()
+    if call.name == "preview_animation" {
+        let spec = prop(raw, "program")
+        let files = prop(data, "files")
+        if files.len() != 1 || value(files.at(0) ?? .Null, "id") != value(data, "preview") || !animation_program(spec) {
+            s.watch = "discard"
+            return result("Could not verify the rendered animation.", true)
+        }
+        put(mut args, "stillId", prop(raw, "stillId"))
+        put(mut args, "frames", prop(spec, "frames"))
+        put(mut args, "audio", prop(spec, "audio"))
+        let frames = prop(spec, "frames").as_i64() ?? 0
+        let sound = if prop(spec, "audio").as_bool() ?? false { "With sound" } else { "Silent" }
+        let size = if s.project.cut.portrait { "720 × 1280" } else { "1280 × 720" }
+        steps.push("Animation.mp4   ·   ${duration_label(frames)}   ·   $size   ·   $sound")
+        steps.push("Play the preview to check the motion and timing.")
+        steps.push("Add to Media keeps the still and all timeline clips unchanged.")
+    } else if !clip.is_empty() {
+        let files = prop(data, "files")
+        let first = files.at(0) ?? .Null
+        if files.len() != 1 || value(first, "id") != value(data, "preview") || !clip_render_problem(s, clip).is_empty() {
+            s.watch = "discard"
+            return result("Could not verify the rendered clip.", true)
+        }
+        put(mut args, "clipId", string(clip))
+        let i = clawcut.clip_index(s.project.cut.clips, clip)
+        let c = s.project.cut.clips[i]
+        let start = clawcut.plan(s.project.cut.clips, s.project.assets).starts[i]
+        steps.push("${name(s.project, c)}   ·   ${timecode(start)}   ·   ${c.frames} frames")
+        steps.push("Play comparison shows the original on the left and the edit on the right.")
+        steps.push("Check for missed text, changes to the background or jumps in motion.")
+        steps.push("Apply changes adds the render to Media and replaces this picture. Timing and sound stay the same.")
+    } else {
+        steps.push("Append the rendered scenes to the timeline.")
+        steps.push("Only Apply changes writes the new footage to this project.")
+    }
+    review_command(mut s, Call { name: "install_preview", arguments: .Some(move args) }, steps, turn)
 }
 
-priv fn install_preview(mut s: Editor, raw: std.json.Value, items: Vec<clawcut.Source>) -> Reply {
+priv fn install_preview(mut s: Editor, mut doc: Document, raw: std.json.Value, assets: std.json.Value,
+    items: Vec<clawcut.Source>, source: Option<JobTurn>) -> Reply {
     let id = value(raw, "clipId")
     let cut = s.project.cut.clone()
-    let invalid = result("The preview no longer fits. Media was added to Assets.", true)
-    if id.is_empty() {
+    let invalid = result("The preview no longer fits. The cut is unchanged.", true)
+    if !current_render(s, source, raw) || s.version_rev != s.rev || items.is_empty() ||
+        items.len() != prop(raw, "files").len() { return invalid }
+    let sources = s.project.assets.clone()
+    for asset in items {
+        if asset.kind != "video" || asset.frames < 1 || asset.frames > 300 { return invalid }
+        sources.push(asset.clone())
+    }
+    let animation = !value(raw, "stillId").is_empty()
+    let generated = source.is_some() && prop(raw, "scenes").is_array()
+    let replace = false
+    if generated {
+        let turn = s.dialogue.turns[s.dialogue.turns.len()-1]
+        let .Scenes { request, .. } = turn.source else { return invalid }
+        if !scene_assets(s, raw, items) { return invalid }
+        replace = request.mode == .Replace || request.mode == .Preview && (prop(raw, "replace").as_bool() ?? false)
+        if replace {
+            cut.clips.clear()
+            cut.notes.clear()
+            cut.markers.clear()
+        }
+    }
+    if animation {
+        let width = if cut.portrait { 720i64 } else { 1280i64 }
+        if items.len() != 1 || items[0].frames != (prop(raw, "frames").as_i64() ?? 0) ||
+            prop(raw, "audio").as_bool() != .Some(items[0].audio) ||
+            items[0].width != .Some(width) || items[0].height != .Some(2000-width) { return invalid }
+    } else if id.is_empty() {
         for asset in items {
             cut.clips.push(clawcut.Clip { id: "clip-${asset.id}", asset: .Some(asset.id.clone()),
                 frames: asset.frames, fade: .Bool { value: false } })
         }
     } else {
         let i = clawcut.clip_index(cut.clips, id)
-        if i >= cut.clips.len() || items.len() != 1 || cut.clips[i].frames != items[0].frames { return invalid }
+        if !clip_render_problem(s, id).is_empty() || items.len() != 1 || cut.clips[i].frames != items[0].frames { return invalid }
+        let index = clawcut.source_index(s.project.assets).get(cut.clips[i].asset ?? "") ?? return invalid
+        if items[0].audio != s.project.assets[index].audio { return invalid }
         cut.clips[i].asset = .Some(items[0].id.clone())
         cut.clips[i].offset = 0
         cut.clips[i].layout = "fit"
         cut.clips[i].openingHold = .None
         cut.clips[i].fade = .Bool { value: false }
     }
-    if !clawcut.validate(cut, s.project.assets).is_empty() { return invalid }
-    remember(mut s)
-    changed(mut s, move cut, "Applied rendered preview")
+    if !clawcut.validate(cut, sources).is_empty() { return invalid }
+    let turn: Option<u64> = if source is .Some(item) { .Some(item.id) } else { .None }
+    remember(mut s, turn)
+    for i in 0..items.len() {
+        doc.assets.push(assets.at(i) ?? return invalid)
+        s.undoable_imports.push(s.project.assets.len()+i)
+    }
+    s.project.assets = move sources
+    record_decision(mut s.dialogue, turn, .Apply)
+    record_event(mut s.diagnostics, .Approved, turn)
+    if animation {
+        s.picked = .Some(s.project.assets.len()-1)
+        s.tab = .Assets
+        s.query = ""
+        s.filter = ""
+    }
+    let message = if animation { "Added animation to Media" } else if replace { "Replaced timeline with rendered scenes" }
+        else if generated { "Appended rendered scenes" } else { "Applied rendered preview" }
+    changed(mut s, move cut, message)
     result(r#"{"status":"applied"}"#)
 }
 
 priv fn review_buttons(mut v: ui.View<Action>, s: Editor, command: Option<Call>) {
     let .Some(call) = command else { return }
     if call.name == "install_preview" {
-        button(mut v, s, "preview", "Play rendered preview", "Play", .Preview, 138.0, 32.0, "Play preview", CONTROL, LINE)
+        let compare = !value(call.arguments ?? .Null, "clipId").is_empty()
+        let title = if compare { "Play comparison" } else { "Play preview" }
+        button(mut v, s, "preview", title, "Play", .Preview, 156.0, 32.0, title, CONTROL, LINE)
     }
     if call.failure is .Some(info) {
         if !(prop(info, "adjustable").as_bool() ?? false) { return }
@@ -126,7 +237,8 @@ priv fn review_buttons(mut v: ui.View<Action>, s: Editor, command: Option<Call>)
 }
 
 priv fn adjust(mut s: Editor, file: bool) {
-    if failure_info(s).is_none() { return }
+    let .Some(info) = failure_info(s) else { return }
+    if !(prop(info, "adjustable").as_bool() ?? false) { return }
     if file {
         let next = s.file_mib*2
         s.file_mib = if next > 2048 || next > s.memory_mib { 64 } else { next }
@@ -142,6 +254,79 @@ priv fn show_limits(s: Editor, raw: std.json.Value) -> Reply {
         return result(r#"{"status":"review_changed"}"#)
     }
     result(r#"{"status":"dispatched","nextStep":"Choose the limits in Clawcut and select Retry preview."}"#)
+}
+
+test "offline preview requires two decisions, binds retries to their proposal and undoes in one step" {
+    let .Some(s) = example() else { assert false; return }
+    s.access = .Session
+    s.version_rev = s.rev
+    let .Some(doc) = document(r#"{"version":1,"name":"Demo","assets":[{"id":"source","kind":"video","frames":120,"audio":true,"path":"media/s.mp4"}],"clips":[{"id":"clip","asset":"source","frames":120,"fade":false}],"notes":[],"markers":[],"portrait":false}"#) else { assert false; return }
+    let proposal = r#"{"revision":1,"scenes":[{"name":"Intro","frames":3}],"audio":false,"script":"def frame(t): return source.copy()"}"#
+    assert submit_tool(mut s, "propose_composition", proposal).text.contains("pending_review")
+    assert s.work is .Idle && s.past.is_empty() && duration(s) == 120
+    act(mut s, .Decide { approve: false })
+    assert s.review is .Idle && s.work is .Idle
+    assert submit_tool(mut s, "propose_composition", proposal).text.contains("pending_review")
+    act(mut s, .Decide { approve: true })
+    assert s.review is .Idle && rendering(s)
+    provide { std.sys.MemFs, std.sys.Random.Fixed, std.sys.Clock.Fixed } {
+        work_io(mut s, mut doc, ".", "")
+        let .Waiting { id, .. } = s.work else { assert false; return }
+        let first = id.clone()
+        let job = json(take("./work-$first") ?? "")
+        assert value(job, "op") == "scene" && value(prop(job, "input"), "script").contains("source.copy")
+        assert write("./done-$first", limit_reply("Limit", "memory", 2048))
+        work_io(mut s, mut doc, ".", "")
+        assert s.work is .Idle && value(failure_info(s) ?? .Null, "id") == first
+        act(mut s, .Limit { file: false })
+        act(mut s, .Decide { approve: true })
+        work_io(mut s, mut doc, ".", "")
+        let .Waiting { id: retry_id, .. } = s.work else { assert false; return }
+        let retry = retry_id.clone()
+        let next = json(take("./work-$retry") ?? "")
+        assert prop(job, "input") == prop(next, "input") && prop(prop(next, "limits"), "memoryMiB").as_i64() == .Some(4096)
+        assert write("./done-$retry", r#"{"preview":"sample","files":[{"id":"first","name":"Intro.mp4"}]}"#)
+        work_io(mut s, mut doc, ".", "")
+        assert s.work is .Idle && s.review is .Pending { .. } && s.past.is_empty() && duration(s) == 120
+        act(mut s, .Preview)
+        assert s.watch == "sample" && s.project.assets.len() == 1
+        act(mut s, .Decide { approve: true })
+        work_io(mut s, mut doc, ".", "")
+        let .Waiting { id: install, .. } = s.work else { assert false; return }
+        assert value(json(take("./work-$install") ?? ""), "op") == "rendered"
+        assert write("./done-$install", r#"{"assets":[{"id":"intro","name":"Intro.mp4","kind":"video","frames":3,"audio":false}]}"#)
+        work_io(mut s, mut doc, ".", "")
+        assert s.work is .Idle && s.review is .Idle && s.past.len() == 1 && duration(s) == 123
+        act(mut s, .Undo)
+        assert duration(s) == 120
+    }
+}
+
+test "offline preview cancellation ignores a racing completion and stale clips" {
+    let .Some(s) = example() else { assert false; return }
+    let .Some(doc) = document(r#"{"version":1,"name":"Demo","assets":[],"clips":[],"notes":[],"markers":[],"portrait":false}"#) else { assert false; return }
+    let proposal = r#"{"revision":1,"clipId":"clip","description":"Flip","script":"def edit(source, i): return source"}"#
+    assert submit_tool(mut s, "propose_clip_edit", proposal).text.contains("pending_review")
+    act(mut s, .CancelRender)
+    act(mut s, .Decide { approve: true })
+    let .Queued { call, .. } = s.work else { assert false; return }
+    let original = call.clone()
+    s.work = .Waiting { job_turn: .None, id: "first", call: original.clone(), file: "", since: 0 }
+    let scene = ui.Scene.open<Action>(2048, 1400.0, 900.0)
+    let sh = ui.FakeShell {}
+    let _ = scene.step_with(s, mut sh, ui.OutlineText {}, screen)
+    scene.input_with(mut s, .Key { key: .Escape }, screen, handle)
+    assert s.work is .CancellingRender { .. }
+    provide { std.sys.MemFs, std.sys.Random.Fixed, std.sys.Clock.Fixed } {
+        work_io(mut s, mut doc, ".", "")
+        assert s.work is .CancellingRender { .. } && regular("./stop-first")
+        assert write("./done-first", r#"{"files":[],"preview":"late"}"#)
+        work_io(mut s, mut doc, ".", "")
+        assert s.work is .Idle && s.review is .Idle && s.rev == 1 && !regular("./stop-first")
+    }
+    s.rev += 1
+    assert render_ready(mut s, original, json(r#"{"files":[],"preview":"late"}"#), "first").error
+    assert s.review is .Idle && s.past.is_empty()
 }
 
 priv fn limits(mut client: Connection, id: str, params: std.json.Value, modern: bool, call: Call,

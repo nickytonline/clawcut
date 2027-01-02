@@ -1,0 +1,243 @@
+namespace studio
+
+// These fragments are data for the isolated media image. The host never
+// imports or evaluates the proposed program, even when OpenShell is absent.
+priv fn scene_script(scene: std.json.Value, index: u64, start: u64, body: str, audio: bool) -> str {
+    let caption = prop(scene, "caption").as_str() ?? value(scene, "name")
+    let script = "scene = $index\nstart_frame = $start\ncaption = ${std.json.encode(caption)}\n"
+    script.push(r#"from PIL import ImageFont
+import textwrap
+_lines = caption.split("\n")
+caption = "\n".join(textwrap.fill(line, width=38 if width>height else 20, break_on_hyphens=False) for line in _lines)
+_font_size = 84
+while True:
+    font = ImageFont.truetype("DejaVuSans-Bold.ttf", _font_size)
+    if _font_size <= 8 or (max(map(font.getlength, caption.split("\n"))) <= width*.9 and (caption.count("\n")+1)*_font_size*1.3 <= height*.8):
+        break
+    _font_size -= 2
+"#)
+    let narration = value(scene, "narration")
+    if narration.is_empty() { return "$script$body" }
+    let mix = if audio { "_music = sound\ndef sound(seconds): return _speech + 0.32*_music(seconds)" }
+        else { "def sound(seconds): return _speech" }
+    script.push("_line = ${std.json.encode(narration)}\n")
+    script.push(r#"try:
+    _speech = synthesize(_line, speed=185)[0]
+except ValueError:
+    _speech = synthesize(_line, speed=235)[0]
+"#)
+    "$script$body\n$mix"
+}
+
+priv struct Scene {
+    name: str, picture: PictureJob, path: str = "", clip: str = ""
+}
+
+// Adapt camera programs to the verified RGB stream inside the disposable
+// guest. Use the same inverse affine transform as the Electron CPU renderer.
+priv fn animation_picture(spec: std.json.Value, portrait: bool) -> Option<PictureJob> {
+    if !animation_program(spec) { return .None }
+    let script = "from PIL import ImageDraw, ImageFilter\n${value(spec, "script")}\n"
+    if value(spec, "mode") == "camera" {
+        script.push(r#"
+def frame(t):
+    push, x, y, angle = camera(t)
+    if not (0 <= push <= 1 and -1 <= x <= 1 and -1 <= y <= 1 and -360 <= angle <= 360):
+        raise ValueError("Invalid camera transform")
+    margin = push * .1
+    zoom = 1 + 2 * margin
+    a = math.cos(math.radians(angle)) / zoom
+    b = math.sin(math.radians(angle)) / zoom
+    cx, cy = width*(.5-x*margin), height*(.5-y*margin)
+    matrix = (a, b, width/2-a*cx-b*cy, -b, a, height/2+b*cx-a*cy)
+    return source.transform((width, height), Image.Transform.AFFINE, matrix, Image.Resampling.BICUBIC)
+"#)
+    }
+    .Some(PictureJob { frames: prop(spec, "frames").as_u64() ?? return .None, portrait, script,
+        audio: prop(spec, "audio").as_bool() ?? return .None, still: true })
+}
+
+// Revalidate the complete proposal and resolve sources from the reviewed
+// project before any sandbox starts. A scene may select a range, never a path.
+priv fn plan_scenes(root: str, job: std.json.Value) -> Option<Vec<Scene>> needs { std.sys.Fs } {
+    let doc = checked_doc(root, prop(job, "project").encode()) ?? return .None
+    let p = project(doc) ?? return .None
+    let portrait = p.cut.portrait
+    let input = prop(job, "input")
+    if (try input.get("revision")).is_ok() { return .None }
+    if value(job, "op") == "animation" {
+        if !shape(input, ["stillId","program"], []) || doc.assets.len() >= 500 ||
+            (try std.Uuid.parse(value(job, "revision"))).is_err() { return .None }
+        let index = clawcut.source_index(p.assets).get(value(input, "stillId")) ?? return .None
+        if p.assets[index].kind != "image" || (prop(doc.assets[index], "timelineOnly").as_bool() ?? false) { return .None }
+        let path = media_path(root, doc.assets[index]) ?? return .None
+        let picture = animation_picture(prop(input, "program"), portrait) ?? return .None
+        return .Some([Scene { name: "Animation.mp4", picture, path }])
+    }
+    put(mut input, "revision", prop(job, "revision"))
+    let tool = match value(job, "op") {
+        "scene" => "propose_composition", "effect" => "propose_clip_edit", _ => return .None,
+    }
+    if !conforms(input, json(specification(tool))) { return .None }
+    let body = value(input, "script")
+    if body.trim().is_empty() { return .None }
+    let sources = clawcut.source_index(p.assets)
+    if tool == "propose_clip_edit" {
+        let id = value(input, "clipId")
+        let i = clawcut.clip_index(p.cut.clips, id)
+        if i >= p.cut.clips.len() || doc.assets.len() >= 500 { return .None }
+        let clip = p.cut.clips[i].clone()
+        if clip.track != "video" || clip.frames > 300 { return .None }
+        for c in p.cut.clips { if (c.linkedTo ?? "") == id { return .None } }
+        let index = sources.get(clip.asset ?? return .None) ?? return .None
+        let asset = p.assets[index]
+        if asset.kind != "video" && asset.kind != "image" { return .None }
+        let path = media_path(root, doc.assets[index]) ?? return .None
+        let raw = json(std.json.encode(clip))
+        put(mut raw, "kind", string(asset.kind))
+        put(mut raw, "audio", .Bool { value: asset.audio })
+        let script = "from PIL import ImageDraw, ImageFilter\n$body\ndef frame(t):\n    return edit(source, round(t * (frames - 1)))\n"
+        let picture = PictureJob { frames: clip.frames.to_u64(), portrait, script, audio: false,
+            stream: true, original: asset.audio }
+        return .Some([Scene { name: "Clip edit.mp4", picture, path, clip: raw.encode() }])
+    }
+    let .List { items } = prop(input, "scenes") else { return .None }
+    if doc.assets.len()+items.len() > 500 || p.cut.clips.len()+items.len() > 500 { return .None }
+    let audio = prop(input, "audio").as_bool() ?? return .None
+    let scenes = Vec.new<Scene>()
+    let start = 0u64
+    for i in 0..items.len() {
+        let scene = items[i]
+        let frames = prop(scene, "frames").as_u64() ?? return .None
+        if start+frames > 1800 { return .None }
+        let offset = prop(scene, "offset").as_u64() ?? 0
+        let id = value(scene, "assetId")
+        let script = scene_script(scene, i, start, body, audio)
+        let picture = PictureJob { frames, portrait, script, audio: audio || !value(scene, "narration").is_empty() }
+        let item = Scene { name: "${value(scene, "name")}.mp4", picture }
+        if !id.is_empty() {
+            let index = sources.get(id) ?? return .None
+            let asset = p.assets[index]
+            item.path = media_path(root, doc.assets[index]) ?? return .None
+            if asset.kind == "video" && offset+frames <= asset.frames.to_u64() {
+                item.picture.stream = true
+                item.clip = "{\"kind\":\"video\",\"offset\":$offset,\"frames\":$frames,\"fade\":false,\"audio\":false}"
+            } else if asset.kind == "image" && offset == 0 { item.picture.still = true }
+            else { return .None }
+        } else if offset != 0 { return .None }
+        scenes.push(move item)
+        start += frames
+    }
+    .Some(move scenes)
+}
+
+// The existing native frame/encode modes use relative scratch files.
+// Give each one a private cwd and a bounded lifetime, independent of the UI.
+priv fn local_scene(dir: str, args: Vec<str>, input: str = "") -> Option<str>
+    needs { std.sys.Process, std.sys.Clock, std.os.Libc, PipeInput } {
+    let cmd = std.sys.command(std.sys.Process.self_path() ?? return .None)
+    cmd.cwd = dir.clone()
+    cmd.timeout_ns = 120_000_000_000
+    add_args(mut cmd, args)
+    bounded_command(cmd, 65536, 120000, input, false, true)
+}
+
+// Keep a private, silent copy of the exact frames supplied to edit(). It
+// never enters the install list. The right pane plays the approved MP4 itself.
+priv fn comparison_source(dir: str, output: str, picture: PictureJob) -> bool
+    needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.os.Libc, PipeInput } {
+    let size = if picture.portrait { "720x1280" } else { "1280x720" }
+    let cmd = ffmpeg()
+    add_args(mut cmd, ["-f", "rawvideo", "-pixel_format", "rgb24", "-video_size", size, "-framerate", "30",
+        "-i", "$dir/source.rgb", "-frames:v", "${picture.frames}", "-an", "-c:v", "libx264", "-preset", "veryfast",
+        "-crf", "15", "-maxrate", "20M", "-bufsize", "24M", "-pix_fmt", "yuv420p", output.clone()])
+    let _ = bounded_command(cmd, 65536, 30000, "", false, true) ?? return false
+    let file = std.sys.Fs.lstat(output) ?? return false
+    file.kind == .File && file.len > 0 && file.len <= 32*MIB
+}
+
+priv fn run_scene(job: Offline, dir: str, scene: Scene, comparison: str) -> Option<str>
+    needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.os.Libc, PipeInput } {
+    let picture = scene.picture
+    let orientation = if picture.portrait { "portrait" } else { "landscape" }
+    if picture.stream {
+        let _ = local_scene(dir, ["--render-input", "clip", orientation.clone(), scene.path.clone(), scene.clip.clone()]) ?? return .None
+        if !comparison.is_empty() && !comparison_source(dir, comparison, picture) { return .None }
+    } else if picture.still {
+        let image = std.sys.Fs.read_regular_bounded_nofollow(scene.path, 16*MIB) ?? return .None
+        if !exclusive("$dir/source.img", image.view_of()) { return .None }
+        let _ = local_scene(dir, ["--render-input", "canvas", orientation.clone()]) ?? return .None
+    }
+    let reply = offline(job, dir, picture)
+    if !reply.is_empty() { return .Some(move reply) }
+    let sound = if picture.original { "original" } else if picture.audio { "sound" } else { "silent" }
+    let _ = local_scene(dir, ["--render-input", "finish", orientation, "${picture.frames}", "pixels", sound]) ?? return .None
+    .Some("")
+}
+
+priv fn assemble_preview(temp: str, draft: Document) -> Option<str>
+    needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.os.Libc, PipeInput, std.sys.Random } {
+    let text = local_scene(temp, ["--scene", temp.clone()], "{\"op\":\"preview\",\"project\":${std.json.encode(draft)}}") ?? return .None
+    let name = std.json.decode<str>(text) ?? return .None
+    if name.len() != 36 || !name.ends_with(".mp4") || !std.enc.is_lower_hex(name[0..32]) { return .None }
+    let path = "$temp/.clawcut/tmp/$name"
+    let file = std.sys.Fs.lstat(path) ?? return .None
+    if file.kind != .File || file.len == 0 || file.len > 64*MIB { return .None }
+    let id = (std.Uuid.v4() ?? return .None).text()
+    std.sys.Fs.rename(path, "$temp/media/$id.mp4") catch { std.sys.IoError { .. } => return .None }
+    .Some(move id)
+}
+
+priv fn run_render(temp: str, job: std.json.Value) -> Option<str>
+    needs { std.sys.Fs, std.sys.Env, std.sys.Random, std.sys.Process, std.sys.Clock, std.os.Libc, PipeInput } {
+    let root = value(job, "root")
+    if !unique_keys(job) || !absolute(root) || (std.sys.Fs.resolve(root) ?? return .None) != root { return .None }
+    let scenes = plan_scenes(root, job) ?? return .None
+    if scenes.is_empty() || !private_dir("$temp/media") { return .None }
+    let budget = render_budget(prop(job, "limits"), std.sys.Env.var("CLAWCUT_RENDER_MEMORY_MIB") ?? "",
+        std.sys.Env.var("CLAWCUT_RENDER_TIMEOUT_SECONDS") ?? "120") ?? return .None
+    let os = resolve_shell(root) ?? return .None
+    let docker = docker_cli(root, os) ?? return .None
+    let runtime = json(resource("render.json", 65536) ?? return .None)
+    let policy = native_path(temp, "policy.yaml")
+    if !write(policy, value(runtime, "policy")) { return .None }
+    let portrait = scenes[0].picture.portrait
+    let draft = Document { name: "Preview", version: 1, assets: [],
+        cut: clawcut.Cut { portrait, clips: [], notes: [], markers: [], cards: .None } }
+    let files = Vec.new<std.json.Value>()
+    let total = 0u64
+    let preview = ""
+    for scene in scenes {
+        if !owner_alive() { return .None }
+        let dir = native_path(temp, "frames")
+        if !private_dir(dir) { return .None }
+        defer cleanup_tree(dir)
+        let nonce = (std.Uuid.v4() ?? return .None).text().replace("-", "")
+        let sandbox = Offline { os: os.clone(), docker: docker.clone(), name: "cc-${nonce[0..16]}",
+            image: value(runtime, "image"), policy: policy.clone(), budget, deadline: std.sys.Clock.now()+180_000_000_000 }
+        let comparison = if value(job, "op") == "effect" { "$temp/media/original.mp4" } else { "" }
+        let failure = run_scene(sandbox, dir, scene, comparison) ?? return .None
+        if !failure.is_empty() { return .Some(move failure) }
+        let file = "$dir/video.mp4"
+        let info = std.sys.Fs.lstat(file) ?? return .None
+        if info.kind != .File || info.len == 0 || info.len > 32*MIB || total+info.len > 96*MIB { return .None }
+        total += info.len
+        let id = (std.Uuid.v4() ?? return .None).text()
+        std.sys.Fs.rename(file, "$temp/media/$id.mp4") catch { std.sys.IoError { .. } => return .None }
+        files.push(json("{\"id\":\"$id\",\"name\":${std.json.encode(scene.name)}}"))
+        let frames = scene.picture.frames
+        let width = if portrait { 720i64 } else { 1280i64 }
+        draft.assets.push(json("{\"id\":\"$id\",\"path\":\"media/$id.mp4\",\"kind\":\"video\",\"frames\":$frames,\"audio\":${scene.picture.audio},\"width\":$width,\"height\":${2000-width}}"))
+        draft.cut.clips.push(clawcut.Clip { id: "clip-$id", asset: .Some(id.clone()), frames: frames.to_i64(), fade: .Bool { value: false } })
+        preview = move id
+    }
+    if value(job, "op") == "scene" { preview = assemble_preview(temp, draft) ?? return .None }
+    .Some("{\"files\":${std.json.encode(files)},\"preview\":\"$preview\"}")
+}
+
+priv fn render_task(temp: str) -> u8
+    needs { std.sys.Fs, std.sys.Env, std.sys.Random, std.sys.Process, std.sys.Clock, std.os.Libc, PipeInput } {
+    let job = json(bounded_file("$temp/task", 67108864) ?? return 2)
+    let reply = run_render(temp, job) ?? RENDER_FAILED
+    if write("$temp/result", reply) { 0 } else { 1 }
+}

@@ -1,0 +1,183 @@
+namespace studio
+
+test "local trim keeps complete commands local without a running model" {
+    let .Some(s) = example() else { assert false; return }
+    s.panel = .Chat
+    s.composer = loaded_skills([])
+    for text in ["Keep only the first half of the video clip at the playhead.", "Cut Overview in half",
+            "Trim 1 second from the beginning of the video clip at the playhead, keeping its original end."] {
+        s.question.set(text)
+        let route = draft_route(s)
+        assert route_label(route, text) == "Local trim"
+        assert can_submit(s, route) && preview_context(s, route).is_none()
+    }
+}
+
+priv fn trim_result(p: Project, text: str, frame: i64, selected: Option<str>) -> Option<Answer> {
+    let target = direct_trim(p, text, frame, selected) ?? return .None
+    decode_answer(trim_reply(p, target))
+}
+
+test "local trim parses complete requests and rounds seconds from the existing in point" {
+    let .Some(s) = example() else { assert false; return }
+    s.project.assets[0].name = .Some("Overview.mov")
+    s.project.cut.clips[0].offset = 19
+    s.project.cut.clips[0].frames = 101
+    for (text, count) in [
+        ("Keep the first two seconds of Overview.mov.", 60i64),
+        ("Keep only the first 3 seconds of the selected clip.", 90),
+        ("Keep only the first half of the video clip at the playhead.", 50),
+        ("Trim Overview to 1 second", 30),
+        ("Cut the selected clip in half", 50),
+        ("Cut this clip in half", 50),
+        ("Trim this to three seconds", 90),
+        ("Please trim to 0.75s", 23),
+        ("Trim this one to the first 0,75 sec", 23),
+        ("Cut the Overview.mov to 0.25 seconds from the beginning", 8),
+    ] {
+        let .Some(answer) = trim_result(s.project, text, 12, .Some("clip")) else { assert false; return }
+        assert answer.edits.len() == 1
+        let edit = answer.edits[0]
+        assert value(edit, "op") == "trim" && value(edit, "id") == "clip"
+        assert prop(edit, "frames").as_i64() == .Some(count) && prop(edit, "offset").as_i64() == .Some(19)
+    }
+    for text in ["Trim 2 seconds from the beginning of the video clip at the playhead, keeping its original end.",
+        "Trim the first 2 seconds off the video clip at the playhead.", "Shorten this by two seconds starting from the front",
+        "Take two secs off the start", "Cut Overview by 2s from the beginning, keeping the original end."] {
+        let .Some(answer) = trim_result(s.project, text, 0, .Some("clip")) else { assert false; return }
+        assert answer.edits.len() == 1
+        let edit = answer.edits[0]
+        assert prop(edit, "frames").as_i64() == .Some(41) && prop(edit, "offset").as_i64() == .Some(79)
+    }
+}
+
+test "local trim refuses discussion, ambiguous or combined commands, remote models and active skills" {
+    let .Some(s) = example() else { assert false; return }
+    s.composer = loaded_skills([])
+    s.selection = ["clip"]
+    for question in ["Don't trim Overview to 2 seconds", "Cut 1 second from the beginning or the end of Overview",
+        "Trim Overview and Projects.mov to 3 seconds", "Keep the first 2 seconds of Overview and mute it",
+        "Trim Overview to 2 seconds from the end", "Trim missing.mov to 3s",
+        "Trim 2 seconds from the beginning of Overview, keeping its original end and mute it.",
+        "Trim the first 2 seconds off Overview and add a title.", "Remove dead air from Overview",
+        "Should I cut Overview in half?", "Keep the last half of the selected clip", "Keep the first 0 seconds",
+        "Trim to 21601s", "Trim to 2e1s", "Trim to 0.4.5s", "Actually, make it seven seconds instead.", "Cut another 1s off"] {
+        s.question.set(question)
+        assert draft_route(s) is .Plain
+    }
+    s.question.set("Trim Overview to 2s")
+    for model in ["@chatgpt/gpt-5", "@copilot/gpt-5"] {
+        s.model = model.clone()
+        assert draft_route(s) is .Plain
+    }
+    s.model = "local"
+    s.composer = loaded_skills([json(r#"{"name":"trim","approved":true,"automatic":true}"#)])
+    assert draft_route(s) is .Skill { .. }
+    s.question.set("/trim Cut this clip in half")
+    assert draft_route(s) is .Skill { .. }
+}
+
+test "local trim resolves repeated names only with a matching selection and respects playhead boundaries" {
+    let .Some(s) = example() else { assert false; return }
+    act(mut s, .Select { index: 0 })
+    act(mut s, .Seek { frame: 41 })
+    act(mut s, .Edit { op: "split" })
+    let id = s.project.cut.clips[1].id
+    let question = "Cut Overview in half"
+    assert direct_trim(s.project, question, 0, .None).is_none()
+    assert direct_trim(s.project, question, 0, .Some("unrelated")).is_none()
+    let .Some(answer) = trim_result(s.project, question, 0, .Some(id.clone())) else { assert false; return }
+    let edit = answer.edits[0]
+    assert value(edit, "id") == id
+    assert prop(edit, "frames").as_i64() == .Some(39) && prop(edit, "offset").as_i64() == .Some(41)
+    let playhead = "Cut the video clip at the playhead in half"
+    assert direct_trim(s.project, playhead, 40, .Some(id.clone())) is .Some(LocalTrim { index: 0, .. })
+    assert direct_trim(s.project, playhead, 41, .Some("clip")) is .Some(LocalTrim { index: 1, .. })
+    assert direct_trim(s.project, playhead, 120, .Some("clip")).is_none()
+}
+
+test "local trim explains impossible requests without offering edits" {
+    let .Some(s) = example() else { assert false; return }
+    for text in ["Trim to 5 seconds", "Trim to 4 seconds", "Cut 4 seconds from the start", "Trim to 0.01s"] {
+        let .Some(answer) = trim_result(s.project, text, 0, .Some("clip")) else { assert false; return }
+        assert answer.edits.is_empty() && !answer.answer.is_empty()
+    }
+    s.project.assets[0].kind = "image"
+    let .Some(answer) = trim_result(s.project, "Cut Overview in half", 0, .None) else { assert false; return }
+    assert answer.edits.is_empty() && answer.answer.contains("video or audio")
+}
+
+priv fn trim_sample() -> Option<Document> {
+    document(r#"{"version":1,"name":"Demo","portrait":false,"notes":[],"markers":[],"assets":[
+        {"id":"source","kind":"video","frames":150,"audio":true,"name":"Overview.mov"},
+        {"id":"audio","kind":"audio","frames":150,"audio":true,"extractedFrom":{"asset":"source","stream":0}},
+        {"id":"bed","kind":"audio","frames":120,"audio":true,"name":"Bed.wav"}],
+        "clips":[{"id":"video-a","asset":"source","offset":30,"frames":120,"fade":false,"muted":true},
+        {"id":"audio-a","asset":"audio","track":"clipAudio","linkedTo":"video-a","offset":30,"frames":120,"fade":false},
+        {"id":"music","asset":"bed","track":"music","frames":120,"fade":false},
+        {"id":"voice","asset":"bed","track":"voice","frames":120,"fade":false}]}"#)
+}
+
+test "local trim runs only in the broker with fresh approvals and a frozen target" {
+    let .Some(doc) = trim_sample() else { assert false; return }
+    let .Some(p) = project(doc) else { assert false; return }
+    let s = Editor { project: move p, composer: loaded_skills([]), selection: ["audio-a"], panel: .Chat }
+    s.question.set("Trim the first second off this")
+    assert draft_route(s) is .Plain
+    s.question.set("Trim the first 1 second off this")
+    act(mut s, .Ask)
+    assert s.chat is .Queued { id: 1, .. } && local_turn(s)
+    s.selection = ["music"]
+    let .Some(q) = queued_question(s, doc) else { assert false; return }
+    let input = std.json.encode(q)
+    assert q.selected == .Some("audio-a")
+    assert resolve_request(input, .Some(test_catalog([]))) is .Some(.Plan { .. })
+    let different = test_catalog([json(r#"{"name":"trim","approved":true,"automatic":true}"#)])
+    assert resolve_request(input, .Some(different), .Broker) is .Some(.Reply { raw: reason }) && reason == SKILLS_CHANGED
+    let .Some(.Reply { raw }) = resolve_request(input, .Some(test_catalog([])), .Broker) else { assert false; return }
+    s.chat = .Waiting { id: 1, revision: s.rev, since: 0 }
+    received(mut s, 1, raw)
+    assert turn_label(s.dialogue.turns[0].source) == "Local trim"
+    assert s.review is .Pending { origin: "local trim", .. } && s.rev == 1 && s.past.is_empty()
+    act(mut s, .Decide { approve: true })
+    for i in 0..2 {
+        assert s.project.cut.clips[i].offset == 60 && s.project.cut.clips[i].frames == 90
+        assert s.project.cut.clips[i+2].offset == 0 && s.project.cut.clips[i+2].frames == 120
+    }
+    act(mut s, .Undo)
+    assert std.json.encode(s.project.cut) == std.json.encode(doc.cut)
+    act(mut s, .Redo)
+    assert s.project.cut.clips[1].offset == 60
+}
+
+test "local trim keeps the same approval and undo rules as MCP and ignores stopped or stale replies" {
+    let .Some(doc) = trim_sample() else { assert false; return }
+    let .Some(p) = project(doc) else { assert false; return }
+    let s = Editor { project: p.clone(), composer: loaded_skills([]), connected: true, panel: .Chat }
+    let external = Editor { project: move p, connected: true }
+    let response = submit_tool(mut external, "propose_edits", r#"{"revision":1,"edits":[{"op":"trim","id":"video-a","offset":30,"frames":60}]}"#)
+    assert !response.error && response.text.contains("pending_review")
+    s.question.set("Cut Overview in half")
+    act(mut s, .Ask)
+    let .Some(q) = queued_question(s, doc) else { assert false; return }
+    let .Some(.Reply { raw }) = resolve_request(std.json.encode(q), .Some(test_catalog([])), .Broker) else { assert false; return }
+    s.chat = .Waiting { id: 1, revision: s.rev, since: 0 }
+    act(mut s, .CancelQuestion)
+    received(mut s, 1, raw)
+    assert s.review is .Idle && s.dialogue.turns.is_empty() && s.question.value == "Cut Overview in half"
+    s.chat = .Idle
+    act(mut s, .Ask)
+    s.chat = .Waiting { id: 2, revision: s.rev, since: 0 }
+    received(mut s, 2, raw)
+    let .Pending { cut: offered, .. } = s.review else { assert false; return }
+    let .Pending { cut: mcp, .. } = external.review else { assert false; return }
+    assert std.json.encode(offered) == std.json.encode(mcp)
+    act(mut s, .Decide { approve: false })
+    assert s.rev == 1 && s.past.is_empty() && s.project.cut.clips[0].frames == 120
+    s.question.set("Cut Overview in half")
+    act(mut s, .Ask)
+    s.chat = .Waiting { id: 3, revision: s.rev, since: 0 }
+    s.rev += 1
+    received(mut s, 3, raw)
+    assert s.review is .Idle && s.question.value == "Cut Overview in half"
+}

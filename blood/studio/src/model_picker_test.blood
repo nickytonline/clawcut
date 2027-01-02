@@ -1,0 +1,93 @@
+namespace studio
+
+priv fn picker_paper() -> ui.Id {
+    ui.Id.root().child("workspace").child("models").child("anchor").child("paper")
+}
+
+test "model picker anchors to the composer in each dock and preserves the draft, skills and edit history" {
+    for dock in [Dock.Right, .Left, .Above] {
+        let .Some(s) = example() else { assert false; return }
+        s.workspace.dock = dock
+        s.panel = .Chat
+        s.composer = loaded_skills([])
+        s.model = "qwen3:14b"
+        s.models = .Ready { names: ["qwen3:14b", "llama3:latest"] }
+        s.question.set("What could I trim?")
+        let scene = ui.Scene.open<Action>(4096, 1400.0, 900.0)
+        scene.prefer(.Instant)
+        let sh = ui.FakeShell {}
+        setup_click(mut scene, mut s, model_trigger(dock))
+        assert s.popup is .ModelPicker && private_surface(s.popup)
+        let _ = scene.step_with(s, mut sh, ui.OutlineText {}, screen)
+        let .Some(menu) = scene.rect_of(picker_paper()) else { assert false; return }
+        let .Some(trigger) = scene.rect_of(model_trigger(dock)) else { assert false; return }
+        assert menu.x >= trigger.x-1.0 && menu.x <= trigger.x+1.0
+        assert menu.y+menu.h <= trigger.y && menu.y+menu.h >= trigger.y-8.0
+        let list = picker_paper().child("list")
+        assert scene.focused() == list.child("row-0").child("hit")
+        provide { std.sys.MemFs, std.sys.Random.Fixed } {
+            assert !composer_io(mut s, ".", 1)
+            assert s.composer is .Ready { .. }
+            setup_click(mut scene, mut s, list.child("row-1").child("hit"))
+            assert s.models is .Saving { name: "llama3:latest", .. }
+            act(mut s, .Dismiss)
+            assert s.popup is .ModelPicker
+            save_model(mut s, ".")
+            assert s.popup is .Closed && s.model == "llama3:latest"
+        }
+        assert s.question.value == "What could I trim?" && s.rev == 1 && s.past.is_empty()
+    }
+}
+
+test "model picker handles keyboard choice, escape and outside clicks without sending or playing" {
+    let .Some(s) = example() else { assert false; return }
+    s.panel = .Chat
+    s.composer = loaded_skills([])
+    s.model = "b"
+    s.models = .Ready { names: ["a","b","c"] }
+    let scene = ui.Scene.open<Action>(4096, 1120.0, 720.0)
+    scene.prefer(.Instant)
+    let sh = ui.FakeShell {}
+    let list = picker_paper().child("list")
+    setup_click(mut scene, mut s, model_trigger(.Right))
+    let _ = scene.step_with(s, mut sh, ui.OutlineText {}, screen)
+    assert scene.focused() == list.child("row-1").child("hit")
+    scene.input_with(mut s, .Key { key: .Escape }, screen, handle)
+    let _ = scene.step_with(s, mut sh, ui.OutlineText {}, screen)
+    assert s.popup is .Closed && scene.focused() == model_trigger(.Right)
+    setup_click(mut scene, mut s, model_trigger(.Right))
+    let _ = scene.step_with(s, mut sh, ui.OutlineText {}, screen)
+    click(mut scene, mut s, 66.0, 66.0)
+    assert s.popup is .Closed && s.model == "b"
+    setup_click(mut scene, mut s, model_trigger(.Right))
+    let _ = scene.step_with(s, mut sh, ui.OutlineText {}, screen)
+    scene.input_with(mut s, .Key { key: .Down }, screen, handle)
+    let _ = scene.step_with(s, mut sh, ui.OutlineText {}, screen)
+    assert scene.focused() == list.child("row-2").child("hit")
+    scene.input_with(mut s, .Key { key: .Space }, screen, handle)
+    assert s.models is .Saving { name: "c", .. } && s.chat is .Idle && s.playback == .Paused
+    provide { std.sys.MemFs, std.sys.Random.Fixed } { save_model(mut s, "./missing") }
+    assert s.popup is .Settings { page: .Agent { tab: .Models } } && s.models is .SaveFailed { .. } && s.model == "b"
+}
+
+test "model picker rejects stale choices and never skips remote consent" {
+    let .Some(s) = example() else { assert false; return }
+    s.panel = .Chat
+    s.model = "@chatgpt/gpt-5"
+    s.provider_tab = .ChatGPT
+    s.models = .Ready { names: ["@chatgpt/gpt-5","@chatgpt/gpt-5.1"] }
+    act(mut s, .Setup { event: .PickModel })
+    models_event(mut s, .Choose { name: "bad" })
+    models_event(mut s, .Choose { name: "@chatgpt/missing" })
+    models_event(mut s, .Browse { plan: .Ollama })
+    assert s.popup is .ModelPicker && s.models is .Ready { .. } && s.provider_tab == .ChatGPT
+    models_event(mut s, .Choose { name: "@chatgpt/gpt-5" })
+    assert s.popup is .Closed && s.models is .Ready { .. }
+    act(mut s, .Setup { event: .PickModel })
+    models_event(mut s, .Choose { name: "@chatgpt/gpt-5.1" })
+    assert s.popup is .Settings { page: .Agent { tab: .Models } }
+    assert s.models is .Consent { name: "@chatgpt/gpt-5.1", .. } && s.model == "@chatgpt/gpt-5"
+    models_event(mut s, .Keep)
+    assert s.models is .Ready { .. } && s.model == "@chatgpt/gpt-5"
+    assert route_label(.Loading, "") == "" && route_label(.Loading, "Summarize") == "Checking skills…"
+}

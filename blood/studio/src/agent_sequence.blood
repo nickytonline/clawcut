@@ -1,0 +1,73 @@
+namespace studio
+
+// The current instruction alone can authorize assembly. A matching skill,
+// earlier conversation or an observation is never an instruction.
+priv fn assembling(question: str) -> bool {
+    let text = command_text(question).replace("’", "'")
+    if intent(text, r#"\b(?:don't|do not|never|without|avoid|what if|read.only|instead of|only describe|explain|pretend)\b"#) { return false }
+    intent(text, r#"^(?:(?:check|list|inspect) (?:my |the )?(?:media|assets|footage)(?: library)?(?:,? (?:then |and ))?)?(?:assemble|build|make|create|append|put together|sequence|arrange|stitch|combine|cut together)\b.*\b(?:videos?|montage|cut|timeline|sequence|shots?|clips?|footage|assets?|media|recordings?|reel|title|intro|cards?)\b"#)
+}
+
+priv fn agent_shots(raw: std.json.Value, allowed: Vec<str>) -> Option<Vec<std.json.Value>> {
+    if !unique_keys(raw) || !shape(raw, ["shots"], ["voiceId", "musicId"]) { return .None }
+    let items = std.json.decode<Vec<std.json.Value>>(prop(raw, "shots").encode()) ?? return .None
+    if items.is_empty() || items.len() > 24 { return .None }
+    let total = 0i64
+    for item in items {
+        let frames = prop(item, "frames").as_i64() ?? return .None
+        if frames < 1 || frames > 300 { return .None }
+        total += frames
+        if (try item.get("assetId")).is_ok() && !allowed.contains(value(item, "assetId")) { return .None }
+    }
+    for lane in ["voiceId", "musicId"] {
+        if (try raw.get(lane)).is_ok() && !allowed.contains(value(raw, lane)) { return .None }
+    }
+    if total > 1800 { return .None }
+    .Some(move items)
+}
+
+priv fn assembly_reply(ctx: AgentContext, p: Project, raw: std.json.Value) -> Option<str> {
+    if !assembling(ctx.question) { return .None }
+    let listed = Vec.new<str>()
+    for observation in ctx.observations {
+        if value(observation, "tool") != "list_media" { continue }
+        let .List { items } = prop(observation, "assets") else { continue }
+        for i in 0..items.len() { listed.push(value(items[i], "id")) }
+    }
+    let shots = agent_shots(raw, listed) ?? return .None
+    let draft = Editor { project: p.clone() }
+    let steps = Vec.new<str>()
+    if !sequence(mut draft, raw, shots, mut steps).is_empty() { return .None }
+    .Some("{\"sequence\":${raw.encode()}}")
+}
+
+// The window owns revisions, the review, and the only path to Apply.
+// Recheck the immutable turn and available media even after broker validation.
+priv fn receive_sequence(mut s: Editor, id: u64, raw: std.json.Value) {
+    let n = s.dialogue.turns.len()
+    if n == 0 { return }
+    let turn = s.dialogue.turns[n-1]
+    let text = turn.question.clone()
+    if text.starts_with("/") {
+        let .Ready { catalog } = s.composer else { failed_turn(mut s, "Check project skills and try again."); return }
+        let .Some(item) = match_skill(catalog.items, text) else { failed_turn(mut s, "Check project skills and try again."); return }
+        text = text[1+value(item, "name").len()..text.len()].trim().clone()
+    }
+    let allowed = Vec.new<str>()
+    for i in 0..s.project.assets.len() {
+        if !s.removed.contains(i) && !s.timeline_only.contains(i) { allowed.push(s.project.assets[i].id.clone()) }
+    }
+    let args = prop(raw, "sequence")
+    if turn.id != id || !(turn.source is .Model { .. }) || !chat_ready(s) || !assembling(text) ||
+        !shape(raw, ["sequence"], []) || !unique_keys(raw) || agent_shots(args, allowed).is_none() {
+        failed_turn(mut s, "Could not verify this sequence. Check the request and Media, then try again.")
+        return
+    }
+    put(mut args, "revision", string("${s.rev}"))
+    let params = std.json.decode<Params>(args.encode()) catch { std.json.Bad { .. } => { failed_turn(mut s, "Invalid sequence."); return } }
+    let error = propose(mut s, "propose_sequence", args, params, "OpenClaw", .Some(id))
+    if !error.is_empty() { failed_turn(mut s, error); return }
+    if s.question.value.trim() == s.dialogue.turns[n-1].question { s.question.set("") }
+    s.dialogue.reference = .None
+    finish_turn(mut s, .Answer { text: "Review the sequence before appending it to the timeline.", kind: .Operation })
+}

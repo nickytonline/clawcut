@@ -1,0 +1,112 @@
+namespace studio
+
+// The analyzer can emit millions of records. Keep just the previous two
+// picture levels and the latest integrated reading, including the summary.
+priv struct MovieLevels {
+    frames: u64 = 0
+    dark: u64 = 0
+    flashes: u64 = 0
+    older: f64 = 0.0
+    last: f64 = 0.0
+    loudness: str = ""
+}
+
+priv fn movie_level(mut levels: MovieLevels, y: f64) {
+    if !y.is_finite() || y < 0.0 { return }
+    if y < 20.0 { levels.dark += 1 }
+    if levels.frames >= 2 && (levels.last-levels.older).abs() > 80.0 &&
+        (levels.last-y).abs() > 80.0 && (levels.older-y).abs() < 30.0 {
+        levels.flashes += 1
+    }
+    levels.older = levels.last
+    levels.last = y
+    levels.frames += 1
+}
+
+priv fn movie_reading(mut levels: MovieLevels, line: str) {
+    let tag = "lavfi.signalstats.YAVG="
+    if (try line.rfind(tag)) is .Ok(at) {
+        movie_level(mut levels, std.num.parse_f64(line[at+tag.len()..line.len()].trim()) ?? return)
+        return
+    }
+    if !line.contains("LUFS") { return }
+    let start = (line.rfind("I:") ?? return)+2
+    let end = std.text.find_from(line, " LUFS", start) ?? return
+    let reading = line[start..end].trim()
+    if reading.len() <= 24 && (std.num.parse_f64(reading) ?? return).is_finite() {
+        levels.loudness = reading.clone()
+    }
+}
+
+// A pipe read can end anywhere in a number or UTF-8 sequence. Discard
+// unrelated diagnostics and retain only the unfinished line between reads.
+priv fn movie_lines(mut levels: MovieLevels, mut buffer: std.bytes.Bytes, eof: bool) -> bool {
+    let start = 0u64
+    while start < buffer.len() {
+        let end = std.bytes.find_byte(buffer.view_of(), start, buffer.len(), 10)
+        if end-start > 65536 { return false }
+        if end == buffer.len() && !eof { break }
+        movie_reading(mut levels, std.text.from_utf8_slice(buffer.view_range(start,end)) ?? "")
+        start = end+1
+    }
+    if start >= buffer.len() { buffer.clear() }
+    else if start > 0 {
+        let rest = std.bytes.Bytes.new()
+        rest.push_bytes(buffer.view_range(start,buffer.len()))
+        buffer = move rest
+    }
+    true
+}
+
+priv fn movie_levels(path: str, stop: str) -> Option<MovieLevels> needs { std.sys.Process, std.sys.Clock, std.sys.Fs } {
+    if export_stopped(stop) { return .None }
+    let cmd = std.sys.command("ffmpeg")
+    add_args(mut cmd, ["-nostdin", "-hide_banner", "-nostats"])
+    safe_input(mut cmd, "", CONTAINERS)
+    add_args(mut cmd, ["-i", path.clone(), "-vf", "scale=160:90,signalstats,metadata=print:key=lavfi.signalstats.YAVG",
+        "-af", "ebur128", "-f", "null", "-"])
+    let child = std.sys.spawn_io(cmd, std.sys.SpawnOptions { stdin: .Null, stdout: .Null, stderr: .Capture,
+        own_group: true, reset_sigpipe: true }) ?? return .None
+    defer child.abort()
+    let levels = MovieLevels {}
+    let buffer = std.bytes.Bytes.new()
+    let timer = std.time.Timer.start()
+    while timer.elapsed_ms() < 7_200_000 && !export_stopped(stop) {
+        let n = child.read_stderr_within(mut buffer, 50_000_000) catch {
+            std.sys.IoError { kind, .. } => { if kind == .TimedOut { continue }; return .None }
+        }
+        if !movie_lines(mut levels, mut buffer, n == 0) { return .None }
+        if n != 0 { continue }
+        // Closing stderr can precede process exit. Keep listening for a
+        // stop during teardown and reject partial results on a failed exit.
+        let until = std.num.min(timer.elapsed_ms()+5000, 7_200_000u64)
+        while timer.elapsed_ms() < until && !export_stopped(stop) {
+            if (child.wait_within(50_000_000) ?? return .None) is .Some(exit) {
+                if exit is .Code { code: 0 } { return .Some(move levels) }
+                return .None
+            }
+        }
+        break
+    }
+    .None
+}
+
+priv fn crop_warning(item: clawcut.View, size: Canvas) -> bool {
+    if item.clip.layout != "fill" { return false }
+    // Dimensions in the project snapshot can differ from the probed file.
+    let width = (item.width ?? 0).checked_mul(size.h) ?? return true
+    let height = (item.height ?? 0).checked_mul(size.w) ?? return true
+    width != height
+}
+
+priv fn movie_checks(mut checks: Vec<str>, levels: MovieLevels, size: Canvas, plan: clawcut.Timeline) {
+    checks.push(if levels.frames > 0 { "${levels.dark} dark frames · ${levels.flashes} possible flashes" }
+        else { "Luma analysis unavailable" })
+    checks.push(if levels.loudness.is_empty() { "Check audio manually" } else { "${levels.loudness} LUFS integrated" })
+    for i in 0..plan.clips.len() {
+        let item = plan.clips[i]
+        let clip = item.clip
+        if crop_warning(item, size) { checks.push("Check crop on clip ${i+1}") }
+        if clip.start+clip.frames > plan.duration { checks.push("Audio clipped at end on ${clip.track}") }
+    }
+}

@@ -22,7 +22,7 @@ pub fn prompt(mut s: Editor, task: Task, target: Target) {
             s.draft = s.project.cut.clips[index].card.clone() ?? return
         }
         .All => { if s.project.assets.len() == s.removed.len()+s.timeline_only.len() && (s.project.cut.cards ?? []).is_empty() { return } }
-        .Lane | .MediaTypes => return
+        .Lane | .MediaTypes | .Project | .Bar { .. } => return
     }
     s.playback = .Paused
     s.popup = .Confirm { task, target }
@@ -33,7 +33,6 @@ pub fn dialog(s: Editor, mut v: ui.View<Action>, task: Task, target: Target) {
     let title = match task {
         .Rename => "Rename asset", .Retitle => "Edit card", .Move => if global { "Move to project?" } else { "Move to Global assets?" },
         .Delete => if target == .All { "Delete all assets?" } else { "Delete asset?" },
-        .Extract => "Extract audio",
     }
     let editing = task == .Rename || task == .Retitle
     v.key(.Enter, ui.Mods {}, .Confirm)
@@ -44,6 +43,7 @@ pub fn dialog(s: Editor, mut v: ui.View<Action>, task: Task, target: Target) {
                 let st = v.style(ui.Style { color: ink(s, TEXT), bg: ink(s, TOOLBAR), font: face(14.0, 0), border: ink(s, OUTLINE), border_w: 1.0 })
                 let spec = ui.FieldSpec { w: .Fill, h: fixed(36.0), font: .Some(face(14.0, 0)), style: st }
                 v.field("draft", title, s.draft, spec) { move value => Action.Draft { value: move value } }
+                selectable_text(mut v)
                 label(mut v, s, "Enter 1 to 160 bytes of text.", 12.0, 0, DIM)
             } else {
                 if target != .All { label(mut v, s, s.draft) }
@@ -51,7 +51,7 @@ pub fn dialog(s: Editor, mut v: ui.View<Action>, task: Task, target: Target) {
                     label(mut v, s, "Use this asset in any project on this device.")
                     label(mut v, s, "Existing clips will keep playing from this project.")
                 } else if task == .Move {
-                    label(mut v, s, "Save a project copy and remove the global entry.")
+                    label(mut v, s, "Save the project and remove the global entry.")
                     label(mut v, s, "Undo won’t restore the global copy.")
                 } else if global {
                     label(mut v, s, "Remove this entry from Global assets.")
@@ -142,49 +142,20 @@ pub fn confirm(mut s: Editor) {
     remove_assets(mut s, target)
 }
 
-priv fn extraction(s: Editor, index: u64) -> Option<clawcut.Extraction> {
-    if index >= s.project.cut.clips.len() { return .None }
-    let id = s.project.cut.clips[index].id
-    let raw = clawcut.extraction(s.project.cut.clips, s.project.assets, [id.clone()], 0)
-    let result = std.json.decode<clawcut.Extraction>(raw) ?? return .None
-    if result.eligible.is_empty() { return .None }
-    .Some(move result)
-}
-
-pub fn extractable(s: Editor, index: u64) -> bool { extraction(s, index).is_some() }
-
-pub fn link_audio(mut s: Editor, index: u64, audio: u64) {
-    let clip = s.project.cut.clips[index]
-    let used = clawcut.ids(s.project.cut, s.project.assets)
-    let salt = s.rev
-    while used.contains("native-$salt-a") { salt += 1 }
-    let link = clawcut.Recording { clipId: clip.id.clone(), asset: s.project.assets[audio].id.clone(), fresh: "native-$salt-a" }
-    let cut = s.project.cut.clone()
-    let error = clawcut.place_audio(mut cut, [move link])
-    if !error.is_empty() { s.status = move error; return }
-    let errors = clawcut.validate(cut, s.project.assets)
-    if !errors.is_empty() { s.status = errors[0].clone(); return }
-    remember(mut s)
-    s.removed.retain { i => i != audio }
-    changed(mut s, move cut, "Linked clip audio")
-}
-
-pub fn extract(mut s: Editor) {
-    if s.storage != .Idle { return }
-    let index = selected_index(s)
-    let .Some(info) = extraction(s, index) else { return }
-    if !info.existing.is_empty() { link_audio(mut s, index, info.existing[0]); return }
-    s.storage = .Request { task: .Extract, target: .Clip { index }, revision: s.rev }
-}
-
 test "audio actions reuse extracted media, unlink pairs, and append to separate tracks" {
     let .Some(doc) = document("{\"version\":1,\"name\":\"Demo\",\"assets\":[{\"id\":\"v\",\"kind\":\"video\",\"frames\":120,\"audio\":true},{\"id\":\"a\",\"kind\":\"audio\",\"frames\":120,\"audio\":true,\"extractedFrom\":{\"asset\":\"v\",\"stream\":0}}],\"clips\":[],\"notes\":[],\"markers\":[],\"portrait\":false}") else { assert false; return }
     let .Some(p) = project(doc) else { assert false; return }
     let s = Editor { project: move p }
     act(mut s, .Add { index: 0 })
+    s.project.assets[0].audioStreams = .Some(1)
     act(mut s, .Extract)
+    let .Queued { call, .. } = s.work else { assert false; return }
+    let queued = call.clone()
+    assert worker_job(s, queued).contains("\"reuse\":[1]")
+    s.work = .Idle
+    assert !finish_job(mut s, mut doc, queued, json(r#"{"assets":[]}"#), .None).error
     assert s.project.cut.clips.len() == 2 && s.project.cut.clips[0].muted
-    assert s.project.cut.clips[1].linkedTo.is_some() && !extractable(s, 0)
+    assert s.project.cut.clips[1].linkedTo.is_some() && !extractable(s)
     let linked = s.rev
     act(mut s, .TrackSound { lane: "video" })
     assert s.rev == linked && s.project.cut.clips[0].muted && !s.project.cut.clips[1].muted

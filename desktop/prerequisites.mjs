@@ -6,8 +6,8 @@ const install = {
   linux: "install mise and FFmpeg (on Ubuntu, sudo apt install ffmpeg)",
   win32: "install mise and FFmpeg with winget (jdx.mise and Gyan.FFmpeg), then reopen PowerShell",
 }[process.platform];
-function check(command, args, repair) {
-  const result = spawnSync(command, args, { encoding: "utf8", windowsHide: true });
+function check(command, args, repair, cwd) {
+  const result = spawnSync(command, args, { cwd, encoding: "utf8", windowsHide: true });
   if (result.status !== 0) {
     throw Error(command + " failed. " + repair + "\n" + (result.error?.message ?? result.stderr));
   }
@@ -29,7 +29,12 @@ check(
   "Install Python 3.15 and Pillow with " + setup + ".",
 );
 if (!process.argv.includes("--runtime")) {
-  check("blood", ["--version"], "Install Blood 0.0.25 and run blood pkg fetch in blood/.");
+  check(
+    "blood",
+    ["--version"],
+    "Install Blood 0.0.30 and run blood pkg fetch in blood/.",
+    new URL("../blood/", import.meta.url),
+  );
   if (process.platform === "win32") {
     check("go", ["version"], "Run mise install and retry with mise exec -- npm run build.");
   }

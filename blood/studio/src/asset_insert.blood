@@ -1,0 +1,78 @@
+namespace studio
+
+// Resolve explicit start/end requests before starting a model. None leaves
+// an unrelated request alone. An answer with no edit asks for clarification
+// locally, even when a remote provider is selected.
+priv fn asset_clarification(text: str) -> Option<Answer> {
+    .Some(Answer { answer: text.clone(), edits: [], pauseScan: .None })
+}
+
+priv fn asset_insert(p: Project, question: str, reference: Option<str>, hidden: Vec<u64>) -> Option<Answer> {
+    let text = std.text.lower(question.trim().clone())
+    if !intent(text, r#"^(?:(?:can|could|would) you )?(?:please )?(?:add|insert|put|place|use|prepend|append)\b"#) { return .None }
+    if intent(text, r#"\b(?:global|don't|don’t|do not|not|never|avoid|replace|remove|delete|move|note|comment|(?:add|insert) (?:a )?title|fade|transition|caption|text|effect|if|unless|instead)\b|https?://"#) { return .None }
+    let start = intent(text, r#"\b(?:(?:at|to) (?:the )?(?:very )?(?:start|beginning|front)|before (?:the )?(?:first clip|title card)|prepend|open(?:ing)? (?:stinger|shot)|as (?:an? |the )?intro)\b"#)
+    let end = intent(text, r#"\b(?:(?:at|to) (?:the )?end|append|as (?:an? |the )?outro)\b"#)
+    if start == end { return .None }
+    let headshot = intent(text, r#"\bhead[ -]?shot\b"#)
+    let matches = Vec.new<u64>()
+    if reference is .Some(id) {
+        for i in 0..p.assets.len() {
+            if p.assets[i].id == id && !hidden.contains(i) { matches.push(i) }
+        }
+        if matches.len() != 1 { return .None }
+    } else {
+        matches = named_assets(p, text, hidden)
+        if matches.is_empty() && !headshot && !intent(text, r#"\b(?:stinger|photo|picture|image)\b"#) { return .None }
+        if headshot {
+            let exact = false
+            for i in matches {
+                if text.contains(std.text.lower(p.assets[i].name ?? "")) { exact = true; break }
+            }
+            if !exact {
+                matches.clear()
+                for i in 0..p.assets.len() {
+                    let a = p.assets[i]
+                    if a.kind != "image" || hidden.contains(i) { continue }
+                    let title = std.text.lower(a.name ?? "").replace("head-shot", "headshot").replace("head shot", "headshot").replace("head_shot", "headshot")
+                    if title.contains("headshot") { matches.push(i) }
+                }
+            }
+        }
+    }
+    if matches.is_empty() || matches.len() > 1 && !intent(text, r#"\b(?:latest|newest|last)\b"#) {
+        return asset_clarification("Which asset should I use? Drag it from Media into the message box or choose Add asset, then send the request again.")
+    }
+    let a = p.assets[matches[matches.len()-1]]
+    if !(a.kind is "video" | "image") || headshot && a.kind != "image" {
+        return asset_clarification("Choose an image or video in Add asset for this visual edit.")
+    }
+    let frames = a.frames
+    let pattern = r#"(?:^|[^\w.])(-?(?:[0-9]+(?:\.[0-9]+)?|\.[0-9]+))[ -]?(?:seconds?|secs?|s)\b"#
+    if trim_match(text, pattern) is .Some((amount, _)) {
+        let number = if amount.starts_with(".") { "0$amount" } else { amount.clone() }
+        frames = trim_seconds(number) ?? 0
+    }
+    if frames < 1 || frames > 648000 || a.kind == "video" && frames > a.frames {
+        return asset_clarification("Choose a valid duration within the available footage.")
+    }
+    let position = if start { "start" } else { "end" }
+    for i in 0..p.cut.clips.len() {
+        let c = p.cut.clips[if start { i } else { p.cut.clips.len()-1-i }]
+        if c.track != "video" { continue }
+        if (c.asset ?? "") == a.id && c.frames == frames && c.offset == 0 {
+            return asset_clarification("This asset is already at the $position of the video.")
+        }
+        break
+    }
+    let edit = json("{\"op\":\"insert\",\"position\":\"$position\",\"frames\":$frames}")
+    put(mut edit, "asset", string(a.id))
+    .Some(Answer { answer: "I propose adding the ${a.kind} at the $position of the video. Existing clips are kept. Voice and music stay in place.",
+        edits: [move edit], pauseScan: .None })
+}
+
+priv fn draft_insertion(s: Editor, text: str, reference: Option<str>) -> Option<Answer> {
+    let hidden = s.timeline_only.clone()
+    for i in s.removed { hidden.push(i) }
+    asset_insert(s.project, text, reference, hidden)
+}

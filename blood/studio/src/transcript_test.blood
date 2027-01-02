@@ -1,0 +1,282 @@
+namespace studio
+
+priv fn transcript_trigger() -> ui.Id {
+    test_project_panel().child("foot").child("new").child("transcript").child("hit")
+}
+
+priv fn transcript_paper() -> ui.Id {
+    ui.Id.root().child("workspace").child("tool").child("paper")
+}
+
+test "Local transcript opens from Assets and the project menu and protects private text" {
+    let .Some(s) = example() else { assert false; return }
+    s.workspace.media = 222.0
+    s.question.set("Unsent")
+    s.query = "overview"
+    s.playback = .Playing
+    let scene = ui.Scene.open<Action>(4096, 1050.0, 700.0)
+    scene.prefer(.Instant)
+    let sh = ui.FakeShell {}
+    let _ = scene.step_with(s, mut sh, ui.OutlineText {}, screen)
+    let id = transcript_trigger()
+    assert scene.rect_of(id).is_some()
+    setup_click(mut scene, mut s, id)
+    let _ = scene.step_with(s, mut sh, ui.OutlineText {}, screen)
+    assert s.popup is .Tool { tool: .Speech } && s.playback == .Paused
+    assert private_surface(s.popup)
+    let field = transcript_paper().child("filter").child("find")
+    assert scene.rect_of(field).is_some() && scene.focused() == field
+    scene.input_with(mut s, .Key { key: .Escape }, screen, handle)
+    let _ = scene.step_with(s, mut sh, ui.OutlineText {}, screen)
+    assert s.popup is .Closed && scene.focused() == id
+    scene.input_with(mut s, .Key { key: .Space }, screen, handle)
+    assert s.popup is .Tool { tool: .Speech }
+    act(mut s, .Dismiss)
+    assert s.question.value == "Unsent" && s.query == "overview" && s.past.is_empty()
+    let entries = commands(s, .Project)
+    s.popup = .Menu { target: .Project, x: 0.0, y: 0.0, focus: 0 }
+    for i in 0..entries.len() {
+        if entries[i].title == "Background transcript" { choose(mut s, i); break }
+    }
+    assert s.popup is .Tool { tool: .Speech } && s.frame == 0
+}
+
+priv fn speech_example(mut s: Editor) {
+    s.version = "rev"
+    s.version_rev = s.rev
+    s.speech = json(r#"{"version":3,"revision":"rev","status":"complete","ready":1,"sources":1,"shared":false,"paused":false}"#)
+    act(mut s, .Tool { tool: .Speech })
+}
+
+priv fn example_page(id: u64, more: bool = false) -> std.json.Value {
+    let next = if more { ",\"next\":40" } else { "" }
+    json("{\"id\":$id,\"page\":{\"revision\":\"rev\",\"version\":3,\"phrases\":[{\"assetId\":\"source\",\"clipId\":\"clip\",\"startMs\":100,\"endMs\":1000,\"start\":3,\"end\":30,\"matchStart\":17,\"text\":\"Private utterance\"}]$next}}")
+}
+
+test "Local transcript pages are private, search starts over and a timeline match seeks precisely" {
+    let .Some(s) = example() else { assert false; return }
+    speech_example(mut s)
+    s.selection = ["clip"]
+    let scene = ui.Scene.open<Action>(4096, 1120.0, 720.0)
+    scene.prefer(.Instant)
+    let sh = ui.FakeShell {}
+    let paper = transcript_paper()
+    s.transcript.page = .Reading { id: 12, expires: 300 }
+    assert !accept_phrases(mut s, example_page(11))
+    assert accept_phrases(mut s, example_page(12, true))
+    assert !state(s).contains("Private utterance") && !copy_events(s.diagnostics).contains("Private utterance")
+    let pages = paper.child("pages")
+    setup_click(mut scene, mut s, pages.child("next").child("hit"))
+    assert s.transcript.offset == 40 && s.transcript.page is .Requested { .. }
+    act(mut s, .Transcript { event: .Jump { id: 12, row: 0 } })
+    assert s.popup is .Tool { .. } && s.frame == 0
+    s.transcript.page = .Reading { id: 13, expires: 300 }
+    assert accept_phrases(mut s, example_page(13))
+    setup_click(mut scene, mut s, pages.child("back").child("hit"))
+    assert s.transcript.offset == 0
+    s.transcript.page = .Reading { id: 14, expires: 300 }
+    setup_click(mut scene, mut s, paper.child("filter").child("find"))
+    scene.input_with(mut s, .Commit { text: "utterance" }, screen, handle)
+    assert s.transcript.search == "utterance" && s.transcript.page is .Requested { .. }
+    assert !state(s).contains("utterance") && !accept_phrases(mut s, example_page(14))
+    s.transcript.page = .Reading { id: 15, expires: 500 }
+    assert accept_phrases(mut s, example_page(15))
+    let row = paper.child("results-15").child("row-0").child("hit")
+    setup_click(mut scene, mut s, row)
+    assert s.popup is .Closed && s.frame == 17 && s.playback == .Paused
+    assert s.selection == ["clip"] && s.past.is_empty() && s.transcript.search.is_empty()
+    assert !accept_phrases(mut s, example_page(15))
+}
+
+test "Local transcript source rows cannot move the playhead and music is excluded" {
+    let .Some(s) = example() else { assert false; return }
+    let music = s.project.assets[0].clone()
+    music.id = "music"
+    s.project.assets.push(move music)
+    s.project.cut.clips.push(clawcut.Clip { id: "bed", track: "music", asset: .Some("music"), frames: 120, fade: .Null })
+    assert transcript_sources(s) == [0u64]
+    speech_example(mut s)
+    s.frame = 54
+    let scene = ui.Scene.open<Action>(4096, 1120.0, 720.0)
+    scene.prefer(.Instant)
+    let sh = ui.FakeShell {}
+    let paper = transcript_paper()
+    let source = paper.child("filter").child("source").child("hit")
+    setup_click(mut scene, mut s, source)
+    let _ = scene.step_with(s, mut sh, ui.OutlineText {}, screen)
+    scene.input_with(mut s, .Key { key: .Down }, screen, handle)
+    let _ = scene.step_with(s, mut sh, ui.OutlineText {}, screen)
+    assert scene.focused() == paper.child("sources").child("row-1").child("hit")
+    act(mut s, .Transcript { event: .Select { asset: "music" } })
+    assert s.transcript.view is .Sources { .. }
+    scene.input_with(mut s, .Key { key: .Enter }, screen, handle)
+    let _ = scene.step_with(s, mut sh, ui.OutlineText {}, screen)
+    assert scene.focused() == source && s.transcript.source == "source"
+    s.transcript.page = .Reading { id: 16, expires: 500 }
+    assert accept_phrases(mut s, example_page(16))
+    scene.invalidate()
+    let _ = scene.step_with(s, mut sh, ui.OutlineText {}, screen)
+    let row = paper.child("results-16").child("row-0")
+    assert scene.rect_of(row).is_some() && scene.rect_of(row.child("hit")).is_none()
+    act(mut s, .Transcript { event: .Jump { id: 16, row: 0 } })
+    assert s.frame == 54 && s.popup is .Tool { tool: .Speech }
+    setup_click(mut scene, mut s, source)
+    let _ = scene.step_with(s, mut sh, ui.OutlineText {}, screen)
+    scene.input_with(mut s, .Key { key: .Escape }, screen, handle)
+    assert s.transcript.view is .Results && s.transcript.source == "source"
+    assert s.popup is .Tool { tool: .Speech } && s.past.is_empty()
+}
+
+test "Local transcript pause survives dismissal and only the latest request acknowledges Resume or Retry" {
+    let .Some(s) = example() else { assert false; return }
+    speech_example(mut s)
+    let scene = ui.Scene.open<Action>(4096, 1120.0, 720.0)
+    scene.prefer(.Instant)
+    let control = transcript_paper().child("status").child("control").child("hit")
+    setup_click(mut scene, mut s, control)
+    assert s.transcription is .Sending { ticket: 1, paused: true, .. }
+    assert speech_cut(s).paused
+    act(mut s, .Dismiss)
+    let index = Speech { revision: "rev", version: 4, ticket: 1, paused: true }
+    speech_report(mut s, json(speech_status(index, "paused")))
+    assert s.transcription is .Ready { ticket: 1, paused: true }
+    act(mut s, .Tool { tool: .Speech })
+    setup_click(mut scene, mut s, control)
+    speech_report(mut s, json(speech_status(index, "paused")))
+    assert s.transcription is .Sending { ticket: 2, paused: false, .. }
+    index.ticket = 2
+    index.paused = false
+    index.version = 5
+    speech_report(mut s, json(speech_status(index, "failed")))
+    assert retry_speech(s) && !manual_pause(s.transcription)
+    setup_click(mut scene, mut s, control)
+    assert s.transcription is .Sending { ticket: 3, paused: false, .. }
+    index.ticket = 3
+    index.revision = "stale"
+    speech_report(mut s, json(speech_status(index, "complete")))
+    assert s.transcription is .Sending { .. }
+    index.revision = "rev"
+    speech_report(mut s, json(speech_status(index, "complete")))
+    assert !retry_speech(s) && !share_speech(s) && s.rev == 1 && s.past.is_empty()
+    assert !s.speech.encode().contains("ticket")
+}
+
+test "Local transcript rejects stale index pages and late search actions" {
+    let .Some(s) = example() else { assert false; return }
+    speech_example(mut s)
+    s.transcript.page = .Reading { id: 2, expires: 5 }
+    s.transcript.offset = 40
+    let index = Speech { revision: "rev", version: 4 }
+    speech_report(mut s, json(speech_status(index, "checking")))
+    assert !accept_phrases(mut s, example_page(2)) && s.transcript.offset == 0
+    s.transcript.page = .Reading { id: 3, expires: 50 }
+    assert accept_phrases(mut s, example_page(3)) && s.transcript.page is .Failed
+    act(mut s, .Transcript { event: .Retry })
+    assert s.transcript.page is .Requested { .. }
+    act(mut s, .Dismiss)
+    act(mut s, .Transcript { event: .Search { text: "Late" } })
+    act(mut s, .Transcript { event: .Control { pause: true } })
+    assert s.transcript.search.is_empty() && !manual_pause(s.transcription)
+}
+
+test "Local transcript reads a private page with sharing blocked and expires stale requests" {
+    let .Some(s) = example() else { assert false; return }
+    s.diagnostics.now = 51000
+    speech_example(mut s)
+    s.question.set("Keep my draft")
+    let c = clawcut.Clip { id: "clip", asset: .Some("source"), start: 25, frames: 30, fade: .Null }
+    let src = Recording { id: "source", frames: 30, path: "unavailable", stamp: "", chunks: [
+        SpeechChunk { at: 0, words: [TimedWord { start: 400, end: 800, text: " private dashboard" }] }
+    ] }
+    let index = Speech { revision: "rev", version: 3, shared: false, sources: [src], audible: [c] }
+    provide { std.sys.MemFs } {
+        assert speech_query(index, json(r#"{"revision":"rev","input":{}}"#)).is_none()
+        act(mut s, .Transcript { event: .Search { text: "dash" } })
+        assert !transcript_io(mut s, ".")
+        s.diagnostics.now += 120
+        assert transcript_io(mut s, ".") && s.transcript.page is .Reading { .. }
+        serve_phrases(index, ".")
+        assert transcript_io(mut s, ".")
+        let .Ready { rows, .. } = s.transcript.page else { assert false; return }
+        assert rows.len() == 1 && rows[0].matchStart == .Some(37)
+        assert !state(s).contains("private dashboard") && !share_speech(s)
+        request_phrases(mut s)
+        assert transcript_io(mut s, ".")
+        serve_phrases(index, ".")
+        s.diagnostics.now += 15000
+        assert transcript_io(mut s, ".") && s.transcript.page is .Failed
+        act(mut s, .Transcript { event: .Retry })
+        assert transcript_io(mut s, ".")
+        assert !transcript_io(mut s, ".") && s.transcript.page is .Reading { .. }
+        serve_phrases(index, ".")
+        s.rev += 1
+        assert transcript_io(mut s, ".") && s.transcript.page is .Failed
+        s.version_rev = s.rev
+        s.speech = json(r#"{"version":0,"revision":"rev"}"#)
+        act(mut s, .Transcript { event: .Retry })
+        assert !transcript_io(mut s, ".")
+        s.diagnostics.now += 15000
+        assert transcript_io(mut s, ".") && s.transcript.page is .Failed
+    }
+    assert s.question.value == "Keep my draft" && s.frame == 0 && s.past.is_empty()
+}
+
+test "Local transcript times out pause, retries the same intent and handles a stopped worker" {
+    let .Some(s) = example() else { assert false; return }
+    speech_example(mut s)
+    let report = json(speech_status(Speech { revision: "rev", version: 4, paused: true, ticket: 1 }, "paused"))
+    provide { std.sys.MemFs } {
+        act(mut s, .Transcript { event: .Control { pause: true } })
+        s.diagnostics.now += 30000
+        speech_report(mut s, report)
+        assert transcript_io(mut s, ".") && s.transcription is .Failed { paused: true, .. }
+        speech_report(mut s, report)
+        assert retry_speech(s) && speech_cut(s).paused
+        act(mut s, .Transcript { event: .Control { pause: false } })
+        assert s.transcription is .Failed { .. }
+        act(mut s, .Transcript { event: .Control { pause: true } })
+        assert s.transcription is .Sending { ticket: 2, paused: true, .. }
+        request_phrases(mut s)
+        assert transcript_io(mut s, ".")
+        act(mut s, .WorkerStopped)
+        assert transcript_io(mut s, ".")
+        assert s.transcript.page is .Failed && s.transcription is .Failed { ticket: 2, .. }
+        act(mut s, .Transcript { event: .Control { pause: true } })
+        assert speech_ticket(s.transcription) == 2
+    }
+}
+
+test "Local transcript project access preserves search, requires a successful grant and separates recipients" {
+    let .Some(s) = example() else { assert false; return }
+    s.setup.root = "project"
+    s.connected = true
+    speech_example(mut s)
+    let scene = ui.Scene.open<Action>(4096, 1050.0, 700.0)
+    scene.prefer(.Instant)
+    let rows = transcript_paper().child("access")
+    let clients = rows.child("Local MCP clients")
+    provide { std.sys.MemFs } {
+        read_access(mut s, ".", "project", false)
+        act(mut s, .Transcript { event: .Search { text: "private query" } })
+        act(mut s, .Transcript { event: .Access { change: .Control { mode: .Always } } })
+        assert s.setup.effect is .Idle
+        setup_click(mut scene, mut s, clients.child("Allow").child("hit"))
+        assert s.setup.effect is .Saving { .. } && !share_speech(s)
+        act(mut s, .Dismiss)
+        save_access(mut s, "./missing")
+        assert s.setup.effect is .SaveFailed { .. } && !share_speech(s)
+        setup_click(mut scene, mut s, rows.child("error").child("retry").child("hit"))
+        save_access(mut s, ".")
+        assert share_speech(s) && !direct(s) && !agent_allowed(s, .ChatGPT)
+        setup_click(mut scene, mut s, rows.child("ChatGPT plan").child("Allow").child("hit"))
+        save_access(mut s, ".")
+        assert agent_allowed(s, .ChatGPT) && !agent_allowed(s, .Copilot)
+        setup_click(mut scene, mut s, clients.child("Block").child("hit"))
+        save_access(mut s, ".")
+        assert !share_speech(s) && agent_allowed(s, .ChatGPT)
+        assert s.transcript.search == "private query" && s.popup is .Tool { tool: .Speech }
+        act(mut s, .Dismiss)
+        act(mut s, .Transcript { event: .Access { change: .ProjectSpeech { choice: .Allow } } })
+        assert s.setup.effect is .Idle && !share_speech(s)
+    }
+}

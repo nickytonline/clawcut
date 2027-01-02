@@ -1,0 +1,151 @@
+namespace studio
+
+// Only a committed revision can arm autosave. A failed revision waits for
+// a manual retry, an explicit re-enable, or another edit.
+@derive(Copy, Eq)
+pub enum Autosave {
+    Off
+    Ready
+    Waiting { revision: i64, due: u64 }
+    Failed { revision: i64 }
+}
+
+priv fn schedule_save(mut s: Editor, now: u64) {
+    if s.autosave is .Off { return }
+    if s.saved == s.rev { s.autosave = .Ready; return }
+    if s.autosave is .Failed { revision } {
+        if revision == s.rev { return }
+    }
+    if s.autosave is .Waiting { revision, due } {
+        if revision == s.rev {
+            if now >= due && !scrubbing(s) && s.storage == .Idle && s.work is .Idle && s.popup is .Closed && s.review is .Idle {
+                act(mut s, .Save)
+            }
+            return
+        }
+    }
+    s.autosave = .Waiting { revision: s.rev, due: now+2000 }
+}
+
+priv struct Preferences { level: str, theme: str, autosave: bool, resolution: str, scrub_audio: bool }
+
+priv fn dark_appearance(s: Editor) -> bool {
+    s.theme == "dark" || s.theme == "system" && s.os_dark
+}
+
+priv fn preferences(mut s: Editor, home: str) -> Preferences needs { std.sys.Fs } {
+    let theme = std.sys.Fs.read_text("$home/theme") ?? ""
+    if theme == "dark" || theme == "light" || theme == "system" { s.theme = move theme }
+    let resolution = std.sys.Fs.read_text("$home/resolution") ?? ""
+    if resolution == "1080p" || resolution == "1440p" || resolution == "4K" { s.resolution = move resolution }
+    let enabled = (std.sys.Fs.read_text("$home/autosave") ?? "on") != "off"
+    if !enabled { s.autosave = .Off }
+    s.scrub_audio = (std.sys.Fs.read_text("$home/scrub-audio") ?? "on") != "off"
+    let level = bounded_file(native_path(home, "log-level"), 12) ?? "info"
+    if levels().contains(level) { s.diagnostics.level = level.clone() }
+    Preferences { level: s.diagnostics.level.clone(), theme: s.theme.clone(), autosave: enabled, resolution: s.resolution.clone(), scrub_audio: s.scrub_audio }
+}
+
+priv fn save_preferences(mut s: Editor, mut prefs: Preferences, home: str) needs { std.sys.Fs } {
+    if s.diagnostics.level != prefs.level {
+        if write(native_path(home, "log-level"), s.diagnostics.level) { prefs.level = s.diagnostics.level.clone() }
+        else { s.diagnostics.level = prefs.level.clone(); s.status = "Could not save log level" }
+    }
+    let enabled = !(s.autosave is .Off)
+    if s.scrub_audio != prefs.scrub_audio {
+        if !write("$home/scrub-audio", if s.scrub_audio { "on" } else { "off" }) {
+            s.status = "Scrub audio changed for this window only"
+        }
+        prefs.scrub_audio = s.scrub_audio
+    }
+    if enabled != prefs.autosave {
+        if write("$home/autosave", if enabled { "on" } else { "off" }) { prefs.autosave = enabled }
+        else { s.status = "Could not save autosave preference"; s.autosave = if enabled { .Off } else { .Ready } }
+    }
+    if s.theme != prefs.theme {
+        if write("$home/theme", s.theme) { prefs.theme = s.theme.clone() }
+        else { s.status = "Could not save appearance"; s.theme = prefs.theme.clone() }
+    }
+    if s.resolution != prefs.resolution {
+        if write("$home/resolution", s.resolution) { prefs.resolution = s.resolution.clone() }
+        else { s.status = "Could not save export resolution"; s.resolution = prefs.resolution.clone() }
+    }
+}
+
+test "autosave waits two seconds after edits or undo, respects leave confirmation and pauses on conflict" {
+    let raw = r#"{"version":1,"name":"Demo","assets":[],"clips":[],"notes":[],"markers":[],"portrait":false}"#
+    let .Some(doc) = document(raw) else { assert false; return }
+    let .Some(p) = project(doc) else { assert false; return }
+    let s = Editor { project: move p }
+    let file = Manifest { path: "./project.json", expected: raw.clone() }
+    provide { std.sys.MemFs, std.sys.Random.Fixed } {
+        assert write(file.path, raw)
+        act(mut s, .Seek { frame: 10 })
+        schedule_save(mut s, 0)
+        assert s.autosave is .Ready
+        act(mut s, .Edit { op: "portrait" })
+        schedule_save(mut s, 10)
+        act(mut s, .Undo)
+        schedule_save(mut s, 1500)
+        schedule_save(mut s, 3499)
+        assert s.storage == .Idle
+        act(mut s, .Leave { target: .Open })
+        schedule_save(mut s, 3500)
+        assert s.storage == .Idle
+        act(mut s, .Dismiss)
+        schedule_save(mut s, 3501)
+        assert s.storage is .Saving { after: .Stay }
+        storage(mut s, mut doc, mut file, ".", ".")
+        assert s.saved == s.rev && s.autosave is .Ready
+        act(mut s, .Redo)
+        assert write(file.path, "external change")
+        schedule_save(mut s, 4000)
+        schedule_save(mut s, 6000)
+        storage(mut s, mut doc, mut file, ".", ".")
+        assert s.autosave is .Failed { .. } && s.saved != s.rev
+        schedule_save(mut s, 9000)
+        assert s.storage == .Idle && (std.sys.Fs.read_text(file.path) ?? "") == "external change"
+        assert write(file.path, file.expected)
+        act(mut s, .Save)
+        storage(mut s, mut doc, mut file, ".", ".")
+        assert s.saved == s.rev && s.autosave is .Ready
+    }
+}
+
+test "disabling autosave drops a deadline and persists independently of MCP" {
+    let .Some(s) = example() else { assert false; return }
+    provide { std.sys.MemFs } {
+        let prefs = preferences(mut s, ".")
+        act(mut s, .Edit { op: "portrait" })
+        schedule_save(mut s, 0)
+        act(mut s, .ToggleAutosave)
+        act(mut s, .Appearance { theme: "dark" })
+        s.resolution = "1080p"
+        save_preferences(mut s, mut prefs, ".")
+        schedule_save(mut s, 4000)
+        assert s.storage == .Idle && s.saved != s.rev && s.autosave is .Off
+        let .Some(reopened) = example() else { assert false; return }
+        let _ = preferences(mut reopened, ".")
+        assert reopened.autosave is .Off && reopened.theme == "dark" && reopened.resolution == "1080p"
+        assert write("./resolution", "8K") && write("./theme", "invalid")
+        let .Some(other) = example() else { assert false; return }
+        let _ = preferences(mut other, ".")
+        assert other.theme == "light" && other.resolution == "4K"
+    }
+}
+
+test "system appearance follows live changes and explicit themes override the desktop" {
+    let .Some(s) = example() else { assert false; return }
+    act(mut s, .Appearance { theme: "system" })
+    s.os_dark = false
+    assert !dark_appearance(s)
+    s.os_dark = true
+    assert dark_appearance(s)
+    s.os_dark = false
+    assert !dark_appearance(s)
+    act(mut s, .Appearance { theme: "dark" })
+    assert dark_appearance(s)
+    act(mut s, .Appearance { theme: "light" })
+    s.os_dark = true
+    assert !dark_appearance(s)
+}

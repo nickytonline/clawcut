@@ -325,11 +325,12 @@ priv fn install_batch(mut s: Editor, batch: Batch) -> Reply {
         pause_draft(s, chosen, batch.scan_id) ?? return result("These cuts no longer fit the recording.", true)
     } else { s.project.cut.clone() }
     let reply = result(batch_summary(s, batch).encode())
+    if !(s.review is .Pending { batch: .Some(_), .. }) { s.review_captions = false }
     s.playback = .Paused
     s.audition = .Idle
     s.activity = "Reviewing ${batch.status.count} suggested cuts"
-    s.review = .Pending { origin: "pause", revision: s.rev, cut: move cut, steps: [],
-        command: .None, batch: .Some(batch.clone()) }
+    s.review = .Pending { turn: .None, origin: "pause", revision: s.rev, cut: move cut, steps: [],
+        command: .None, preview: .None, batch: .Some(batch.clone()) }
     reply
 }
 
@@ -372,7 +373,7 @@ priv fn pause_action(mut s: Editor, event: PauseAction) {
             let next = b.clone()
             next.auto = !b.auto
             if s.audition is .Between { .. } { s.audition = .Idle }
-            s.review = .Pending { origin: origin.clone(), revision, cut: cut.clone(), steps: [], command: .None, batch: .Some(move next) }
+            s.review = .Pending { turn: .None, origin: origin.clone(), revision, cut: cut.clone(), steps: [], command: .None, preview: .None, batch: .Some(move next) }
             return
         },
         .Stop => { s.audition = .Idle; s.playback = .Paused; return },
@@ -452,14 +453,19 @@ priv fn control(mut s: Editor, name: str, raw: std.json.Value) -> Reply {
 @derive(Copy)
 pub enum Audition {
     Idle
+    TrimFrame { serial: u64, frame: i64 }
     Playing { mode: Comparison, serial: u64, frame: i64, stop: i64 }
+    PausedCut { mode: Comparison, serial: u64, frame: i64, stop: i64 }
+    FinishedCut { mode: Comparison, serial: u64, frame: i64 }
     Between { mode: Comparison, serial: u64, frame: i64, until: u64, monitor: u64 }
     Failed { audio: bool }
 }
 
 priv fn audition_id(s: Editor) -> u64 {
     match s.audition {
+        .TrimFrame { serial, .. } => serial,
         .Playing { serial, .. } => serial,
+        .PausedCut { serial, .. } | .FinishedCut { serial, .. } => serial,
         .Between { serial, .. } => serial,
         _ => 0,
     }
@@ -469,7 +475,11 @@ priv fn finish_pause(mut s: Editor, now: u64, monitor: u64) {
     let .Playing { mode, serial, stop, .. } = s.audition else { return }
     s.audition = .Idle
     s.playback = .Paused
-    let .Pending { batch, revision, .. } = s.review else { return }
+    if s.popup is .Tool { tool: .Cuts } {
+        finish_join(mut s, mode, serial, stop-1, now, monitor)
+        return
+    }
+    let .Pending { batch, revision, .. } = s.review else { s.joins.draft = .None; return }
     let .Some(b) = batch else { return }
     if revision == s.rev && b.phase == .Reviewing && b.auto && mode != .Original && b.status.current < b.status.count {
         s.audition = .Between { mode, serial, frame: stop-1, until: now+700, monitor }
@@ -479,6 +489,7 @@ priv fn finish_pause(mut s: Editor, now: u64, monitor: u64) {
 priv fn advance_pause(mut s: Editor, now: u64) {
     let .Between { mode, until, .. } = s.audition else { return }
     if now < until { return }
+    if s.popup is .Tool { tool: .Cuts } { advance_join(mut s); return }
     s.audition = .Idle
     let .Some(t) = current_batch(s) else { return }
     // The one-based current number is the zero-based index of its successor.
@@ -510,7 +521,7 @@ priv fn play_pause(mut s: Editor, index: u64, mode: Comparison, auto: bool) {
     next.auto = auto
     next.status.current = index+1
     next.status.clipId = span.clipId.clone()
-    s.review = .Pending { origin: origin.clone(), revision, cut: cut.clone(), steps: [], command: .None, batch: .Some(move next) }
+    s.review = .Pending { turn: .None, origin: origin.clone(), revision, cut: cut.clone(), steps: [], command: .None, preview: .None, batch: .Some(move next) }
     s.sequence += 1
     s.audition = .Playing { mode, serial: s.sequence, frame, stop }
     s.playback = .Playing
@@ -518,21 +529,31 @@ priv fn play_pause(mut s: Editor, index: u64, mode: Comparison, auto: bool) {
 }
 
 priv fn preview_frame(s: Editor) -> i64 {
+    if s.audition is .TrimFrame { frame, .. } { return frame }
     if s.audition is .Playing { frame, .. } { return frame }
+    if s.audition is .PausedCut { frame, .. } | .FinishedCut { frame, .. } { return frame }
     if s.audition is .Between { frame, .. } { return frame }
+    // Compare the same source position on either side of an opening hold.
+    if s.review is .Pending { preview: .Some(ClipPreview { start, change: .Opening, .. }), .. } { return start }
     s.frame
 }
 
+priv fn preview_draft(s: Editor) -> bool {
+    if s.popup is .Tool { tool: .Cuts } { return join_mode(s) != .Original }
+    s.audition is .TrimFrame { .. } | .Playing { mode: .Proposed, .. } | .Between { mode: .Proposed, .. }
+}
+
 priv fn preview_revision(s: Editor) -> i64 {
-    if s.audition is .Playing { mode: .Proposed, .. } | .Between { mode: .Proposed, .. } {
+    if preview_draft(s) {
         return 1000000000000+audition_id(s).to_i64()
     }
     s.rev
 }
 
 priv fn preview_cut(s: Editor) -> clawcut.Cut {
-    if s.audition is .Playing { mode: .Proposed, .. } | .Between { mode: .Proposed, .. } {
+    if preview_draft(s) {
         if s.review is .Pending { cut, .. } { return cut.clone() }
+        if s.joins.draft is .Some(cut) { return cut.clone() }
     }
     s.project.cut.clone()
 }
@@ -644,42 +665,12 @@ priv fn apply_label(batch: std.json.Value) -> str {
     if count == 1 { "Apply 1 cut" } else { "Apply $count cuts" }
 }
 
-priv struct Boundary { at: i64, label: str }
-
-priv fn boundaries(s: Editor) -> Vec<Boundary> {
-    let picture = Vec.new<clawcut.View>()
-    let plan = clawcut.compile(s.project.cut.clips, s.project.assets)
-    for item in plan.clips { if item.clip.track == "video" { picture.push(item.clone()) } }
-    let sources = clawcut.source_index(s.project.assets)
-    let out = Vec.new<Boundary>()
-    for i in 0..(picture.len()+1) {
-        let at = if i < picture.len() { picture[i].clip.start } else { plan.duration }
-        let incoming = i < picture.len() && (picture[i].kind ?? "") == "video" && picture[i].clip.offset > 0
-        let outgoing = false
-        let title = if incoming { "Trimmed start" } else { "Trimmed end" }
-        if i > 0 {
-            let left = picture[i-1]
-            let end = left.clip.frames+left.clip.offset
-            let key = left.clip.asset ?? ""
-            if sources.lookup(key) is .Some(idx) {
-                outgoing = (left.kind ?? "") == "video" && end < s.project.assets[idx].frames
-            }
-            if incoming && outgoing { title = "Join" }
-            if i < picture.len() && (picture[i].clip.asset ?? "") == key {
-                let gap = picture[i].clip.offset-end
-                if gap == 0 { title = "Split" } else if gap > 0 { title = "Source gap • $gap frames" }
-            }
-        }
-        if incoming || outgoing { out.push(Boundary { at, label: title.clone() }) }
-    }
-    move out
-}
-
 test "review preserves linked audio and rejects stale batch ids" {
     let .Some(s) = example() else { assert false; return }
     let audio = std.json.decode<clawcut.Source>(r#"{"id":"a","kind":"audio","frames":120,"audio":true,"extractedFrom":{"asset":"source","stream":0}}"#)?
     s.project.assets.push(move audio)
-    link_audio(mut s, 0, 1)
+    let link = clawcut.Recording { clipId: "clip", asset: "a", fresh: "linked" }
+    assert clawcut.place_audio(mut s.project.cut, [move link]).is_empty()
     assert boundaries(s).is_empty()
     let target = json(r#"{"clipId":"clip"}"#)
     let ranges = json(r#"{"results":[{"ranges":[{"start":25,"end":45},{"start":80,"end":99}]}]}"#)
@@ -1038,7 +1029,7 @@ test "the timeline, local Agent and MCP queue the same selection and keep it pen
     act(mut s, .Seek { frame: 135 })
     assert state(s).contains(r#""reviewScope":{"kind":"selection","clipIds":["last","clip"]}"#)
     assert scan_plan(s, json(r#"{"clipId":"middle"}"#)).videos[0].start == 120
-    s.direct = true
+    s.access = .Session
     let data = json(r#"{"results":[{"ranges":[]},{"ranges":[{"start":25,"end":45}]}]}"#)
     for source in ["timeline","agent","mcp"] {
         if source == "timeline" { act(mut s, .FindPauses) }
@@ -1046,7 +1037,7 @@ test "the timeline, local Agent and MCP queue the same selection and keep it pen
             s.chat = .Waiting { id: 1, revision: 1, since: 0 }
             received(mut s, 1, r#"{"answer":"Finding pauses locally.","edits":[],"pauseScan":{"clipIds":["clip","last"],"includeEdges":true}}"#)
         } else { assert !submit_tool(mut s, "review_cuts", r#"{"revision":1}"#).error }
-        let .Queued { call } = s.work else { assert false; return }
+        let .Queued { call, .. } = s.work else { assert false; return }
         let args = call.arguments.clone() ?? json("{}")
         assert prop(args, "targets").encode() == r#"["clip","last"]"#
         assert (prop(args, "includeEdges").as_bool() ?? false) == (source == "agent")

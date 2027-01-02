@@ -1,0 +1,70 @@
+namespace studio
+
+pub extern service SiteInterfaces {
+    fn off_host(address: [u8]) -> i32 = "clawcut_off_host"
+}
+
+priv fn bridge_ids(raw: str) -> Option<Vec<str>> {
+    let ids = Vec.new<str>()
+    for id in std.text.split_whitespace(raw) {
+        if !intent(id, "^[a-f0-9]{12,64}$") || ids.len() >= 256 { return .None }
+        ids.push(id.clone())
+    }
+    if ids.is_empty() { return .None }
+    .Some(move ids)
+}
+
+priv fn off_bridges(address: str, rows: str, count: u64) -> bool {
+    let seen = 0u64
+    for row in rows.lines() {
+        if row.trim().is_empty() { continue }
+        let data = json(row)
+        if !unique_keys(data) { return false }
+        let .List { items } = data else { return false }
+        let gateway = false
+        for i in 0..items.len() {
+            let ip = value(items[i], "Gateway")
+            if ip.is_empty() { continue }
+            if (try std.sys.Ipv4Addr.parse(ip)).is_err() && (try std.sys.Ipv6Addr.parse(ip)).is_err() { return false }
+            if private_address(ip) == .Some(address.clone()) { return false }
+            gateway = true
+        }
+        if !gateway { return false }
+        seen += 1
+    }
+    count > 0 && seen == count
+}
+
+priv fn bridge_info(docker: Docker, args: Vec<str>) -> Option<str>
+    needs { std.sys.Process, std.sys.Clock, std.os.Libc, PipeInput } {
+    let cmd = std.sys.command(docker.cli)
+    cmd.env = .Some(docker.env.clone())
+    cmd.timeout_ns = 5_000_000_000
+    add_args(mut cmd, args)
+    bounded_command(cmd, 65536, 5000, "", false)
+}
+
+// Resolve only a name supplied in this Agent turn. No search, third-party
+// redirect or external client can make the desktop resolve a hostname.
+priv fn resolve_site(url: std.url.Url) -> Option<SitePin> needs { std.sys.Dns } {
+    let host = site_host(url.host)
+    let answers: Vec<str> = if private_address(host).is_some() { [host.clone()] } else { std.sys.Dns.resolve(host) ?? return .None }
+    site_candidate(url, answers)
+}
+
+// Repeat the interface, bridge and alias checks immediately before the GET.
+priv fn off_host(root: str, os: OpenShell, pin: SitePin) -> bool
+    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.os.Libc, PipeInput, std.sys.Dns, SiteInterfaces } {
+    if SiteInterfaces.off_host(std.bytes.of_str(pin.address)) != 1 { return false }
+    let docker = docker_cli(root, os) ?? return false
+    let ids = bridge_ids(bridge_info(docker, ["network","ls","--filter","driver=bridge","--quiet"]) ?? return false) ?? return false
+    let args: Vec<str> = ["network","inspect","--format","{{json .IPAM.Config}}"]
+    for id in ids { args.push(id.clone()) }
+    if !off_bridges(pin.address, bridge_info(docker, args) ?? return false, ids.len()) { return false }
+    for alias in ["host.docker.internal","gateway.docker.internal","host.openshell.internal","gateway.openshell.internal"] {
+        for ip in std.sys.Dns.resolve(alias) ?? [] {
+            if private_address(ip) == .Some(pin.address.clone()) { return false }
+        }
+    }
+    true
+}

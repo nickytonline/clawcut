@@ -1,0 +1,69 @@
+namespace studio
+
+// Hover and keyboard focus share the same anchor. Escape suppresses the
+// hint until both leave the trigger. Modal dialogs own their own shortcuts.
+@derive(Copy, Eq)
+pub enum CutHint {
+    Hidden
+    Showing { center: f32, top: f32 }
+    Dismissed
+}
+
+priv fn cut_trigger_id() -> ui.Id {
+    ui.Id.root().child("workspace").child("editor").child("workspace").child("desk")
+        .child("timeline").child("bar").child("review").child("hit")
+}
+
+priv const NO_CUTS: str = "No timeline cuts to review. Split or trim a recording, or choose Find pauses for suggestions."
+priv const HAS_CUTS: str = "Play across cuts and restore skipped footage when available."
+
+priv fn cut_trigger(mut v: ui.View<Action>, s: Editor, width: f32) {
+    let count = cut_edges(s, picture_track(s)).len()
+    let title = if count == 0 { "Review cuts" } else { "Review cuts ($count)" }
+    let small = width < 760.0
+    let w: f32 = if small { 31.0 } else if count == 0 { 116.0 } else { 144.0 }
+    let caption = if small { "" } else { title.clone() }
+    if count > 0 || !chat_ready(s) {
+        button(mut v, s, "review", title, "ListChecks", .Tool { tool: .Cuts }, w, 32.0, caption, TOOLBAR, LINE,
+            17.0, count > 0 && chat_ready(s))
+        return
+    }
+    // ui.DISABLED excludes a control from Tab and pointer hover in Blood
+    // 0.0.30. Keep a focusable explanation with no editor action instead.
+    let style = v.style(ui.Style { border: ink(s, LINE), border_w: 1.0, radius: 6.0, focus_for: cut_trigger_id() })
+    v.stack("review", ui.Box { w: fixed(w), h: fixed(32.0), style }) { mut v =>
+        v.row("face", ui.Box { h: .Fill, gap: 5.0, align: .Center, justify: .Center }) { mut v =>
+            icon(mut v, s, "ListChecks")
+            if !small { label(mut v, s, caption, 12.0, 1, DIM) }
+        }
+        hit(mut v, "$title · Unavailable. $NO_CUTS", .CutUnavailable)
+        v.on_key(.Space, ui.Mods {}, .CutUnavailable)
+        v.on_key(.Enter, ui.Mods {}, .CutUnavailable)
+    }
+}
+
+priv fn cut_hint(scene: ui.Scene<Action>, s: Editor) -> CutHint {
+    if s.full || !chat_ready(s) { return .Hidden }
+    let id = cut_trigger_id()
+    if scene.hovered() != id && !(scene.focused() == id && scene.focus_visible()) { return .Hidden }
+    if s.cut_hint is .Dismissed { return .Dismissed }
+    let .Some(r) = scene.rect_of(id) else { return .Hidden }
+    .Showing { center: r.x+r.w/2.0, top: r.y }
+}
+
+priv fn draw_cut_hint(mut v: ui.View<Action>, s: Editor) {
+    let .Showing { center, top } = s.cut_hint else { return }
+    if s.full || !chat_ready(s) { return }
+    let empty = cut_edges(s, picture_track(s)).is_empty()
+    let height: f32 = if empty { 64.0 } else { 48.0 }
+    let left = std.num.clamp(center-144.0, 4.0, std.num.max(4.0, v.width()-292.0))
+    let style = v.style(ui.Style { bg: ink(s, WHITE), border: ink(s, LINE), border_w: 1.0,
+        shadow_alpha: 0.16, shadow_blur: 8.0, shadow_dy: 3.0, radius: 6.0 })
+    v.col("cut-hint", ui.Box { h: .Fill, pad: ui.Insets { left, top: top-height-6.0 },
+        style: v.style(ui.Style { overlay: true, blocks_input: false }) }) { mut v =>
+        v.col("paper", ui.Box { w: fixed(288.0), h: fixed(height), style, pad: ui.Insets.all(8.0) }) { mut v =>
+            v.text_box("help", if empty { NO_CUTS } else { HAS_CUTS }, .Fill, .Fill,
+                v.style(ui.Style { font: face(12.0, 0), color: ink(s, TEXT) }))
+        }
+    }
+}

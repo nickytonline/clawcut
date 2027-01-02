@@ -1,0 +1,121 @@
+namespace studio
+
+priv const ASSEMBLY: str = r#"{"tool":"media__propose_sequence","arguments":{"shots":[{"card":"Tour","frames":30},{"assetId":"source","offset":14,"frames":60,"muted":true,"beat":"Results"}]}}"#
+
+test "Agent sequence discovers Media before a scoped, authenticated assembly request" {
+    let .Some(s) = example() else { assert false; return }
+    let p = s.project
+    let .Some(ctx) = agent_context(p, "Build a video from my Media library.", 0, .None, []) else { assert false; return }
+    assert planner_decision(ctx, p, ASSEMBLY).is_none()
+    let .Some(Decision { step: .Read { observation }, .. }) = planner_decision(ctx, p, r#"{"tool":"media__list_media","arguments":{}}"#) else { assert false; return }
+    ctx.observations.push(observation.clone())
+    let .Some(d) = planner_decision(ctx, p, ASSEMBLY) else { assert false; return }
+    assert planner_system(ctx).contains("media__propose_sequence")
+    let phase = Relay.Discover
+    let tools = gateway_rpc(mut phase, "1", json(r#"{"jsonrpc":"2.0","id":1,"method":"tools/list"}"#)) ?? ""
+    assert tools.contains("propose_sequence") && AGENT_TOOLS.contains(d.name)
+    provide { std.sys.Random.Fixed, std.sys.Clock.Fixed } {
+        assert relay_decision(mut phase, "2", .Some(move d)).contains("media__propose_sequence")
+    }
+    let call = json(r#"{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"propose_sequence","arguments":{}}}"#)
+    assert gateway_rpc(mut phase, "3", call).is_none()
+    let packet = prop(call, "params")
+    put(mut packet, "arguments", prop(json(ASSEMBLY), "arguments"))
+    put(mut call, "params", packet)
+    assert gateway_rpc(mut phase, "4", call).is_some()
+    assert gateway_rpc(mut phase, "5", call).is_none()
+    for bad in [ASSEMBLY.replace("source", "notlisted"), ASSEMBLY.replace("60", "301"),
+        ASSEMBLY.replace("14", "114"), ASSEMBLY.replace("shots", "script"), ASSEMBLY.replace("shots", "revision"),
+        ASSEMBLY.replace("\"shots\"", "\"voiceId\":\"source\",\"shots\"")] {
+        assert planner_decision(ctx, p, bad).is_none()
+    }
+    for q in ["Describe the media.", "How would you build a sequence?", "Never assemble a video.", "Build a video without editing the timeline."] {
+        ctx.question = q.clone()
+        assert planner_decision(ctx, p, ASSEMBLY).is_none()
+    }
+}
+
+test "Agent sequence and external MCP preview the same cut, preserving the original until a single approval" {
+    let .Some(s) = example() else { assert false; return }
+    s.model = "local"
+    s.composer = loaded_skills([])
+    s.worker = .Running
+    let question = "Please assemble a title followed by one shot from my footage."
+    let .Some(ctx) = agent_context(s.project, question, 0, .None, []) else { assert false; return }
+    ctx.observations.push(media_page(s.project, 0))
+    let .Some(Decision { step: .Finish { reply }, .. }) = planner_decision(ctx, s.project, ASSEMBLY) else { assert false; return }
+    let .Some(client) = example() else { assert false; return }
+    let args = prop(json(ASSEMBLY), "arguments")
+    put(mut args, "revision", json("1"))
+    assert !submit_tool(mut client, "propose_sequence", args.encode()).error
+    let .Pending { cut: expected, .. } = client.review else { assert false; return }
+    for approve in [false, true] {
+        act(mut s, .Question { text: question.clone() })
+        act(mut s, .Ask)
+        let .Queued { id, revision, .. } = s.chat else { assert false; return }
+        s.chat = .Waiting { id, revision, since: 0 }
+        received(mut s, id, reply)
+        assert s.review is .Pending { turn: .Some(_), .. } && duration(s) == 120 && s.past.is_empty()
+        act(mut s, .TrimReview { event: .Preview })
+        assert preview_frame(s) == 120 && s.frame == 0
+        assert std.json.encode(preview_cut(s)) == std.json.encode(expected)
+        act(mut s, .TrimReview { event: .Play })
+        assert s.audition is .Playing { frame: 120, stop: 210, .. }
+        act(mut s, .Decide { approve })
+        assert s.review is .Idle && s.audition is .Idle
+        if !approve { assert duration(s) == 120 && s.past.is_empty() }
+    }
+    assert s.past.len() == 1 && duration(s) == 210
+    assert s.project.cut.markers[0].at == 150 && s.project.cut.clips[2].offset == 14
+    act(mut s, .Undo)
+    assert duration(s) == 120 && s.project.cut.markers.is_empty()
+    act(mut s, .Redo)
+    assert duration(s) == 210 && s.project.cut.markers.len() == 1
+}
+
+test "Agent sequence approval uses the live window and cannot consume a stale or unrelated response" {
+    for outcome in ["review", "hidden", "edited", "different", "cancelled", "mixed"] {
+        let .Some(s) = example() else { assert false; return }
+        s.model = "local"
+        s.composer = loaded_skills([json(r#"{"name":"assemble-video","instructions":"Assemble footage","approved":true}"#)])
+        let question = if outcome == "different" { "Describe my cut" } else { "/assemble-video Make a video using existing footage" }
+        act(mut s, .Question { text: question.clone() })
+        act(mut s, .Ask)
+        let .Queued { id, revision, .. } = s.chat else { assert false; return }
+        s.chat = .Waiting { id, revision, since: 0 }
+        if outcome == "hidden" { s.timeline_only.push(0) }
+        if outcome == "edited" { s.rev += 1 }
+        if outcome == "cancelled" { act(mut s, .CancelQuestion) }
+        let payload = if outcome == "mixed" { json(r#"{"edits":[],"answer":"done"}"#) } else { json("{}") }
+        put(mut payload, "sequence", prop(json(ASSEMBLY), "arguments"))
+        received(mut s, id, payload.encode())
+        if outcome == "review" {
+            let scene = ui.Scene.open<Action>(4096, 1120.0, 720.0)
+            scene.prefer(.Instant)
+            let sh = ui.FakeShell {}
+            let _ = scene.step_with(s, mut sh, ui.OutlineText {}, screen)
+            assert s.review is .Pending { .. }
+            setup_click(mut scene, mut s, review_control(.Play))
+            assert s.audition is .Playing { frame: 120, stop: 210, .. }
+            scene.input_with(mut s, .Key { key: .Escape }, screen, handle)
+            assert s.playback == .Paused && s.audition is .Idle
+        }
+        assert s.review is .Idle && s.past.is_empty() && duration(s) == 120
+    }
+}
+
+test "Agent sequence checks audio coverage and the full preview budget before review" {
+    let .Some(s) = example() else { assert false; return }
+    let .Some(ctx) = agent_context(s.project, "Check Media and build a title followed by two shots.", 0, .None, []) else { assert false; return }
+    s.project.assets.push(clawcut.Source { id: "sound", kind: "audio", frames: 90, audio: true, audioStreams: .None, width: .None, height: .None, name: .None, extractedFrom: .None })
+    ctx.observations.push(media_page(s.project, 0))
+    let raw = prop(json(ASSEMBLY), "arguments")
+    put(mut raw, "musicId", string("sound"))
+    assert assembly_reply(ctx, s.project, raw).is_some()
+    s.project.assets[1].frames = 89
+    assert assembly_reply(ctx, s.project, raw).is_none()
+    let shots = Vec.new<std.json.Value>()
+    for _ in 0..7 { shots.push(json(r#"{"card":"Shot","frames":300}"#)) }
+    put(mut raw, "shots", json(std.json.encode(shots)))
+    assert agent_shots(raw, ["sound"]).is_none()
+}

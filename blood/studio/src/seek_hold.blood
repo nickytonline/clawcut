@@ -1,0 +1,113 @@
+namespace studio
+
+// Press steps once and starts a hold. The first clock tick arms the
+// deadline. A matching release, cancellation, lost focus, another editor
+// command or reaching an endpoint ends it. Missed ticks never queue a burst.
+@derive(Copy, Eq)
+pub enum SeekInput { Pointer, Space, Enter }
+
+@derive(Copy)
+pub enum SeekEvent {
+    Press { input: SeekInput }
+    HostKey { input: SeekInput, repeat: bool, now: u64 }
+    Release { input: SeekInput }
+    Cancel
+}
+
+@derive(Copy, Eq)
+pub enum SeekHold {
+    Idle
+    Held { input: SeekInput, frames: i64, revision: i64, next: Option<u64> }
+    // Blood 0.0.30 on X11 and Wayland sends key repeats but no key-up.
+    // Only a new repeat event can move the playhead in this state.
+    HostRepeat { input: SeekInput, frames: i64, revision: i64, next: u64 }
+}
+
+priv fn step_viewer(mut s: Editor, frames: i64) {
+    s.playback = .Paused
+    let to = s.frame+frames
+    seek(mut s, to)
+}
+
+priv fn can_hold(s: Editor) -> bool {
+    s.popup is .Closed && s.work is .Idle && s.review is .Idle && s.storage == .Idle &&
+        s.workspace.resize is .Idle && !scrubbing(s)
+}
+
+priv fn seek_limit(s: Editor, frames: i64) -> bool {
+    if frames > 0 { s.frame >= duration(s)-1 } else { s.frame == 0 }
+}
+
+priv fn seek_interval(frames: i64) -> u64 {
+    if frames == 1 || frames == -1 { 125 } else { 250 }
+}
+
+priv fn seek_event(mut s: Editor, frames: i64, event: SeekEvent) {
+    if !(frames == 1 || frames == -1 || frames == 150 || frames == -150) { return }
+    match event {
+        .Press { input } => {
+            if s.seek_hold is .Held { .. } || !can_hold(s) { return }
+            step_viewer(mut s, frames)
+            s.seek_hold = if seek_limit(s, frames) { .Idle } else { .Held { input, frames, revision: s.rev, next: .None } }
+        }
+        .HostKey { input, repeat, now } => {
+            if input == .Pointer || s.seek_hold is .Held { .. } || !can_hold(s) { return }
+            if repeat {
+                let .HostRepeat { input: owner, frames: delta, revision, next } = s.seek_hold else { return }
+                if input != owner || frames != delta || revision != s.rev || now < next || s.playback != .Paused { return }
+            }
+            step_viewer(mut s, frames)
+            let next = now + if repeat { seek_interval(frames) } else { 350u64 }
+            s.seek_hold = if seek_limit(s, frames) { .Idle } else { .HostRepeat { input, frames, revision: s.rev, next } }
+        }
+        .Release { input } => {
+            if s.seek_hold is .Held { input: owner, frames: delta, .. } | .HostRepeat { input: owner, frames: delta, .. } &&
+                input == owner && frames == delta {
+                s.seek_hold = .Idle
+            }
+        }
+        .Cancel => if s.seek_hold is .Held { frames: delta, .. } | .HostRepeat { frames: delta, .. } && frames == delta { s.seek_hold = .Idle },
+    }
+}
+
+priv fn repeat_seek(mut s: Editor, now: u64) {
+    let .Held { input, frames, revision, next } = s.seek_hold else { return }
+    if !can_hold(s) || s.rev != revision || s.playback != .Paused { s.seek_hold = .Idle; return }
+    let delay = 350u64
+    if next is .Some(at) {
+        if now < at { return }
+        step_viewer(mut s, frames)
+        if seek_limit(s, frames) { s.seek_hold = .Idle; return }
+        delay = seek_interval(frames)
+    }
+    s.seek_hold = .Held { input, frames, revision, next: .Some(now+delay) }
+}
+
+// Capture pointer presses through release, including outside the control.
+// Leave the ordinary button action intact for accessibility activation.
+priv fn seek_input(mut v: ui.View<Action>, frames: i64) {
+    let mask = ui.InputMask.keys().with(.Down).with(.Up).with(.Cancel).with(.Blur)
+    v.on_input_masked(mask) { move e =>
+        let event = match e.kind {
+            .Down { button: .Left, .. } => {
+                if e.mods.ctrl { return .Take }
+                SeekEvent.Press { input: .Pointer }
+            }
+            .Up { button: .Left, .. } => SeekEvent.Release { input: .Pointer },
+            .Key { key, repeat } => {
+                if !(key is .Enter | .Space) { return .Pass }
+                let input = if key is .Enter { SeekInput.Enter } else { SeekInput.Space }
+                if std.os.target() == .Linux {
+                    return .Send(.SeekHold { frames, event: .HostKey { input, repeat, now: e.time_ns/1_000_000 } })
+                }
+                if repeat { return .Take }
+                SeekEvent.Press { input }
+            }
+            .KeyUp { key: .Enter } => SeekEvent.Release { input: .Enter },
+            .KeyUp { key: .Space } => SeekEvent.Release { input: .Space },
+            .Cancel | .Blur => SeekEvent.Cancel,
+            _ => return .Pass,
+        }
+        .Send(.SeekHold { frames, event })
+    }
+}

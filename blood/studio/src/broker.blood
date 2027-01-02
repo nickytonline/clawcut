@@ -1,0 +1,498 @@
+namespace studio
+
+// One instance per open project, in a child of the window. The private
+// handshake supplies the only startup paths. Later messages use asset indices.
+priv struct Broker {
+    session: str
+    root: str
+    library: str
+    doc: Document
+    shared: Vec<std.json.Value>
+    thumbnails: u64 = 0
+    globals: u64 = 0
+    speech: Speech = Speech {}
+    permissions: Option<Permissions> = .None
+    sharing_key: Option<str> = .None
+}
+
+priv fn bounded_file(path: str, limit: u64) -> Option<str> needs { std.sys.Fs } {
+    let data = std.sys.Fs.read_regular_bounded_nofollow(path, limit) ?? return .None
+    .Some(data.into_str() ?? return .None)
+}
+
+priv fn local_name(path: str) -> str needs { std.sys.Env } {
+    if path.starts_with("~/") {
+        return native_path(std.sys.home_dir() ?? return "", path[2..path.len()].clone())
+    }
+    path.clone()
+}
+
+priv fn project_file(input: str, create: bool, manifest_ok: bool) -> Option<str> needs { std.sys.Fs, std.sys.Env } {
+    let name = local_name(input)
+    if !absolute(name) || std.path.is_root_in(std.path.host_flavor(), name) { return .None }
+    if (try std.sys.Fs.lstat(name)) is .Ok(st) {
+        if st.kind == .Symlink { return .None }
+        if !create && manifest_ok && st.kind == .File && suffix(name) == "json" {
+            return .Some(std.sys.Fs.resolve(name) ?? return .None)
+        }
+        if st.kind != .Dir { return .None }
+    } else if !create { return .None }
+    let root = std.sys.Fs.resolve(name) ?? return .None
+    let file = native_path(root, "project.json")
+    if create {
+        let title = leaf_name(root)
+        if title.trim().is_empty() || std.text.char_count(title) > 100 || !subdir(root) { return .None }
+        let entries = std.sys.Fs.list(root) ?? return .None
+        if !entries.is_empty() { return .None }
+        let raw = "{\"version\":1,\"name\":${std.json.encode(title)},\"assets\":[],\"clips\":[],\"portrait\":false,\"notes\":[],\"markers\":[]}"
+        if !exclusive(file, std.bytes.of_str(raw)) { return .None }
+    }
+    .Some(move file)
+}
+
+// Parse a UTF-8 signature only at the file boundary. Keep the exact bytes
+// (including the signature) for the next save's baseline comparison.
+priv fn manifest_json(raw: str) -> str {
+    if raw.starts_with("\u{feff}") { return raw[3..raw.len()].clone() }
+    raw.clone()
+}
+
+priv fn checked_doc(root: str, raw: str) -> Option<Document> needs { std.sys.Fs } {
+    let .Some(doc) = document(manifest_json(raw)) else { return .None }
+    for asset in doc.assets { if media_path(root, asset).is_none() { return .None } }
+    if project(doc).is_none() { return .None }
+    .Some(move doc)
+}
+
+priv fn desktop_settings() -> std.json.Value needs { std.sys.Fs, std.sys.Env } {
+    let home = std.sys.home_dir() ?? ""
+    let settings = std.sys.Env.var_non_empty("CLAWCUT_STUDIO_HOME") ?? match std.os.target() {
+        .MacOs => "$home/Library/Application Support/Clawcut",
+        .Windows => native_path(std.sys.Env.var_non_empty("APPDATA") ?? "$home/AppData/Roaming", "Clawcut"),
+        _ => native_path(std.sys.Env.var_non_empty("XDG_CONFIG_HOME") ?? "$home/.config", "Clawcut"),
+    }
+    json(bounded_file(native_path(settings, "settings.json"), 1048576) ?? "{}")
+}
+
+priv fn default_projects() -> str needs { std.sys.Fs, std.sys.Env, std.sys.Process } {
+    let home = std.sys.home_dir() ?? return ""
+    let docs = native_path(home, "Documents")
+    if std.os.target() == .Linux {
+        let cmd = std.sys.command("xdg-user-dir")
+        cmd.timeout_ns = 2_000_000_000
+        std.sys.arg(mut cmd, "DOCUMENTS")
+        let result: Option<std.sys.Output> = try std.sys.Process.run(cmd)
+        if result is .Some(output) {
+            if output.stdout.starts_with("/") { docs = output.stdout.trim().clone() }
+        }
+    }
+    native_path(docs, "Clawcut")
+}
+
+priv fn saved_folder(target: FolderKind) -> str needs { std.sys.Fs, std.sys.Env } {
+    let home = studio_home() ?? return ""
+    let path = bounded_file(native_path(home, folder_file(target)), 32768) ??
+        value(desktop_settings(), if target == .Projects { "projectsDirectory" } else { "globalAssetsDirectory" })
+    if std.path.OsPath.from_str(path).is_absolute() && absolute(path) { move path } else { "" }
+}
+
+priv fn projects_folder() -> str needs { std.sys.Fs, std.sys.Env, std.sys.Process } {
+    let dir = saved_folder(.Projects)
+    if dir.is_empty() { default_projects() } else { move dir }
+}
+
+priv fn desktop_library(override: str) -> str needs { std.sys.Fs, std.sys.Env, std.sys.Process } {
+    let dir = if override.is_empty() { saved_folder(.Library) } else { override.clone() }
+    if dir.is_empty() {
+        let parent = default_projects()
+        if parent.is_empty() { return "" }
+        std.sys.Fs.make_dir_all(parent) catch { std.sys.IoError { .. } => return "" }
+        dir = native_path(parent, "global-assets")
+        if !(std.sys.Fs.exists(dir) ?? true) { let _ = private_dir(dir) }
+    }
+    if (std.sys.Fs.lstat(dir) ?? return "").kind != .Dir { return "" }
+    std.sys.Fs.resolve(dir) ?? ""
+}
+
+priv fn library_entries(root: str) -> Vec<std.json.Value> needs { std.sys.Fs } {
+    if root.is_empty() { return [] }
+    let entries = std.sys.Fs.list(root) ?? return []
+    let names = Vec.new<str>()
+    for entry in entries {
+        if entry.name.len() == 41 && entry.name.ends_with(".json") { names.push(entry.name.clone()) }
+    }
+    names.sort()
+    let assets = Vec.new<std.json.Value>()
+    for name in names {
+        if assets.len() >= 500 { break }
+        let uid = std.Uuid.parse(name[0..name.floor_char_boundary(36)].clone()) ?? continue
+        let id = uid.text()
+        if name != "$id.json" { continue }
+        let asset = json(bounded_file(native_path(root, name), 1048576) ?? continue)
+        if value(asset, "id") != id || !value(asset, "path").starts_with("media/$id.") || media_path(root, asset).is_none() { continue }
+        let _ = std.json.decode<clawcut.Source>(asset.encode()) ?? continue
+        assets.push(move asset)
+    }
+    move assets
+}
+
+priv fn extract_track(b: Broker, index: u64, stream: i64, title: str) -> Option<std.json.Value>
+    needs { std.sys.Fs, std.sys.Process, std.sys.Random } {
+    let item = b.doc.assets.get(index) ?? return .None
+    if value(item, "kind") != "video" || !(prop(item, "audio").as_bool() ?? false) { return .None }
+    let path = media_path(b.root, item) ?? return .None
+    let stem = title[0..(title.rfind(".") ?? title.len())].clone()
+    let suffix = if stream == 0 { "" } else { " ${stream+1}" }
+    import_media(b.root, "${prefix_chars(stem, 220)} audio$suffix.wav", .Extract { path, asset: value(item, "id"), stream }, false)
+}
+
+priv fn transfer_asset(mut b: Broker, job: LibraryJob) -> Option<std.json.Value>
+    needs { std.sys.Fs, std.sys.Process, std.sys.Random } {
+    let name = job.name.trim()
+    if std.text.char_count(name) > 255 { return .None }
+    let i = job.index
+    if b.library.is_empty() || (std.sys.Fs.resolve(b.library) ?? "") != b.library { return .None }
+    if job.shared && (job.op == "delete" || job.op == "rename") {
+        let item = b.shared.get(i) ?? return .None
+        let id = value(item, "id")
+        let entry = native_path(b.library, "$id.json")
+        if json(bounded_file(entry, 1048576) ?? return .None).encode() != item.encode() { return .None }
+        if job.op == "delete" {
+            let retired = "$id.${(std.Uuid.v4() ?? return .None).text()}.removed"
+            std.sys.Fs.rename(entry, native_path(b.library, retired)) catch { std.sys.IoError { .. } => return .None }
+        } else {
+            if name.is_empty() { return .None }
+            put(mut item, "name", string(name))
+            if !write(entry, item.encode()) { return .None }
+            b.shared[i] = item.clone()
+        }
+        return .Some(move item)
+    }
+    if job.op != "copy" && (job.op != "move" || job.shared) { return .None }
+    let source = if job.shared { b.shared.get(i) ?? return .None } else { b.doc.assets.get(i) ?? return .None }
+    let path = media_path(if job.shared { b.library } else { b.root }, source) ?? return .None
+    if (if job.shared { b.doc.assets.len() } else { b.shared.len() }) >= 500 { return .None }
+    let item = import_media(if job.shared { b.root } else { b.library }, name, .File { path }, !job.shared) ?? return .None
+    if job.shared { b.doc.assets.push(item.clone()) } else { b.shared.push(item.clone()) }
+    .Some(move item)
+}
+
+priv fn install_group(mut b: Broker, job: std.json.Value) -> Option<str> needs { std.sys.Fs, std.sys.Process, std.sys.Random } {
+    let items = Vec.new<std.json.Value>()
+    let room = 500-b.doc.assets.len()
+    match value(job, "op") {
+        "upload" => {
+            if room == 0 { return .None }
+            let image = prop(job, "image").as_bool() ?? return .None
+            let data = std.enc.base64_decode_vec_with(value(job, "data"), .Standard, .Strict) ?? return .None
+            let item = import_media(b.root, value(job, "name"), .Upload { data, image }, false) ?? return .None
+            items.push(move item)
+        },
+        "recordings" => {
+            let indices = std.json.decode<Vec<u64>>(prop(job, "indices").encode()) ?? return .None
+            let stream = prop(job, "stream").as_i64() ?? return .None
+            if indices.len() > room { return .None }
+            let reuse = std.json.decode<Vec<u64>>(prop(job, "reuse").encode()) ?? return .None
+            for i in reuse {
+                let item = b.doc.assets.get(i) ?? return .None
+                if media_path(b.root, item).is_none() { return .None }
+            }
+            for i in indices {
+                let item = b.doc.assets.get(i) ?? break
+                let recording = extract_track(b, i, stream, value(item, "name")) ?? break
+                items.push(move recording)
+            }
+            if items.len() != indices.len() {
+                for item in items {
+                    if media_path(b.root, item) is .Some(path) { discard(path) }
+                }
+                return .None
+            }
+        },
+        "rendered" => {
+            let draft = native_path(b.session, "draft")
+            defer cleanup_tree(draft)
+            let files = std.json.decode<Vec<std.json.Value>>(prop(job, "files").encode()) ?? return .None
+            if files.is_empty() || files.len() > 10 || files.len() > room { return .None }
+            for file in files {
+                let id = (std.Uuid.parse(value(file, "id")) ?? break).text()
+                let path = native_path(draft, "$id.mp4")
+                items.push(import_media(b.root, value(file, "name"), .File { path }, false) ?? break)
+            }
+            if items.len() != files.len() {
+                for item in items {
+                    if media_path(b.root, item) is .Some(path) { discard(path) }
+                }
+                return .None
+            }
+        },
+        _ => return .None,
+    }
+    // Publish indices only after the entire operation succeeded.
+    for item in items { b.doc.assets.push(item.clone()) }
+    .Some("{\"assets\":${std.json.encode(items)}}")
+}
+
+// Children run with the application base as cwd, never a media folder.
+priv fn platform_call(session: str, data: std.json.Value) -> Option<str>
+    needs { std.sys.Fs, std.sys.Env, std.sys.Process } {
+    let path = native_path(session, "panel.json")
+    if !write(path, data.encode()) { return .None }
+    defer discard(path)
+    let helper = if std.os.target() == .Windows { "out/clawcut-panels.exe" } else { "out/clawcut-panels" }
+    let cmd = std.sys.command(std.sys.Fs.resolve(helper) ?? return .None)
+    std.sys.arg(mut cmd, path)
+    if value(data, "op") == "downloadSkill" { cmd.timeout_ns = 30_000_000_000 }
+    if value(data, "op") == "revealMovie" { cmd.timeout_ns = 8_000_000_000 }
+    if value(data, "op") == "skill" || value(data, "op") == "logs" || value(data, "op") == "transcript" { cmd.timeout_ns = 240_000_000_000 }
+    let out = std.sys.Process.run(cmd) ?? return .None
+    if out.timed_out || !(out.status is .Code { code: 0 }) { return .None }
+    if value(data, "op") == "card" { return .Some("") }
+    .Some(std.json.decode<str>(out.stdout) ?? return .None)
+}
+
+priv fn ask_panel(session: str, op: str, message: str = "") -> Option<str>
+    needs { std.sys.Fs, std.sys.Env, std.sys.Process } {
+    platform_call(session, json("{\"op\":${std.json.encode(op)},\"message\":${std.json.encode(message)}}"))
+}
+
+priv fn folder_choice(session: str, create: bool) -> Option<str> needs { std.sys.Fs, std.sys.Env, std.sys.Process } {
+    ask_panel(session, if create { "new" } else { "folder" }, projects_folder())
+}
+
+priv fn choose_project(session: str, job: std.json.Value) -> Option<str> needs { std.sys.Fs, std.sys.Env, std.sys.Process } {
+    let create = prop(job, "create").as_bool() ?? return .None
+    let name = if prop(job, "path").is_null() { folder_choice(session, create) ?? return .None } else { value(job, "path") }
+    if name.is_empty() { return .Some(r#"{"status":"cancelled"}"#) }
+    let file = project_file(name, create, false) ?? return .None
+    let root = std.path.parent_in(std.path.host_flavor(), file) ?? return .None
+    let raw = bounded_file(file, 33554432) ?? return .None
+    if checked_doc(root, raw).is_none() { return .None }
+    .Some("{\"status\":\"ready\",\"folder\":${std.json.encode(root)},\"project\":${manifest_json(raw)}}")
+}
+
+priv fn picked_file(mut b: Broker) -> str needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Random } {
+    let path = ask_panel(b.session, "file") ?? return "null"
+    if path.is_empty() { return "cancel" }
+    if b.doc.assets.len() >= 500 { return "null" }
+    let title = leaf_name(path)
+    let item = import_media(b.root, title, .File { path }, false) ?? return "null"
+    let raw = item.encode()
+    b.doc.assets.push(move item)
+    move raw
+}
+
+priv fn prepare_project(req: WorkerRequest, name: str) -> Option<Broker>
+    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Random, std.sys.Stdio } {
+    let session = req.session
+    let file = project_file(name, req.open.create, true) ?? return .None
+    let root = std.path.parent_in(std.path.host_flavor(), file) ?? return .None
+    let raw = bounded_file(file, 33554432) ?? return .None
+    let doc = checked_doc(root, raw) ?? return .None
+    // Device-local grants bind to the identity of this exact directory.
+    let cache = native_path(root, ".clawcut")
+    if !subdir(cache) || !subdir(native_path(cache, "tmp")) { return .None }
+    if doc.assets.len()+req.open.imports.len() > 500 || !write("$session/baseline", raw) { return .None }
+    for path in req.open.imports {
+        let item = import_media(root, leaf_name(path), .File { path: path.clone() }, false) ?? return .None
+        doc.assets.push(move item)
+    }
+    let library = desktop_library(req.open.library)
+    let shared = library_entries(library)
+    if !write("$session/global.json", std.json.encode(shared)) || !write("$session/input.json", std.json.encode(doc)) { return .None }
+    let permissions: Option<Permissions> = if studio_home() is .Some(home) { network_files(root, home) } else { .None }
+    let sharing_key = project_identity(root)
+    if !emit(std.json.encode(Prepared { manifest: file, library: library.clone() })) { return .None }
+    .Some(Broker { session: session.clone(), root, library, doc, shared, permissions, sharing_key })
+}
+
+priv fn broker_task(mut b: Broker, raw: str, job: std.json.Value, stop: str) -> Option<str>
+    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Random, std.sys.Clock, std.os.Libc, PipeInput } {
+    match value(job, "op") {
+        "folder" => choose_project(b.session, job),
+        "streams" => probe_streams(b, job),
+        "scan" => scan_batch(b, job, stop),
+        "network" => .Some(network_settings(mut b, job)),
+        "agent-site" => {
+            if std.sys.Fs.exists(stop) ?? true { return .None }
+            .Some(save_site(b, job))
+        },
+        "agent-grant" => {
+            if std.sys.Fs.exists(stop) ?? true { return .None }
+            .Some(agent_grant(mut b, job))
+        },
+        "grant" => .Some(grant_domain(mut b, prop(job, "input"))),
+        "sharing" => {
+            let key = b.sharing_key.clone() ?? return .None
+            let prefs = sharing_settings(b.root, studio_home() ?? return .None, key, job, stop) ?? return .None
+            .Some(std.json.encode(prefs))
+        },
+        "skillSettings" => .Some(skill_settings(b, job, stop)),
+        "skills" => {
+            let bundled = json(resource("skills.json", 262144) ?? "{}")
+            .Some(shared_skills(b.root, studio_home() ?? return .None, bundled))
+        },
+        "phrases" | "locate" => .Some(speech_query(b.speech, job) ?? r#"{"error":"Transcript unavailable. Refresh the current project."}"#),
+        "export" => export_media(b, raw, prop(job, "options"), stop),
+        _ => install_group(mut b, job),
+    }
+}
+
+priv fn broker_jobs(mut b: Broker, move sandbox: SandboxProcess) -> SandboxProcess
+    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Random, std.sys.Clock, std.os.Libc, PipeInput } {
+    let dir = b.session.clone()
+    let active = sandbox_io(b, move sandbox)
+    let entries = std.sys.Fs.list(dir) ?? return move active
+    for file in entries {
+        if !file.name.starts_with("work-") { continue }
+        let id = file.name[5..file.name.len()].clone()
+        if (std.Uuid.parse(id) ?? continue).text() != id { continue }
+        let path = "$dir/work-$id"
+        let stop = "$dir/stop-$id"
+        let done = "$dir/done-$id"
+        let raw = bounded_file(path, 67108864) ?? ""
+        let job = json(raw)
+        let op = value(job, "op")
+        let web = web_operation(op) || op == "site-review" || op == "agent-head"
+        if web || op == "scene" || op == "effect" || op == "animation" {
+            discard(path)
+            if move active is .Running { kind, id: previous, since, checked, sites, child } {
+                let _ = write(done, web_error("Wait for the current OpenShell request to finish."))
+                return .Running { kind, id: previous, since, checked, sites, child: move child }
+            }
+            if std.sys.Fs.exists(stop) ?? true {
+                let _ = write(done, r#"{"status":"cancelled"}"#)
+                return .Idle
+            }
+            let kind = if web { SandboxKind.Web } else { SandboxKind.Render }
+            let sites: Option<str> = if kind == .Web && prop(prop(job,"agent"),"named").is_str() &&
+                studio_home() is .Some(home) && b.permissions is .Some(files) { site_stamp(home, files) } else { .None }
+            if move start_sandbox(b, job, kind, "$dir/sandbox") is .Some(child) {
+                let now = std.sys.Clock.now()
+                return .Running { kind, id, since: now, checked: now, sites, child: move child }
+            }
+            cleanup_tree("$dir/sandbox")
+            let _ = write(done, if kind == .Web { POLICY_CHANGED } else { RENDER_FAILED })
+            return .Idle
+        }
+        let answer = broker_task(mut b, raw, job, stop) ?? r#"{"error":true}"#
+        discard(path)
+        let _ = write(done, answer)
+        // An export keeps its completion until the editor acknowledges cleanup.
+        if op != "export" && take(stop).is_some() { discard(done) }
+    }
+    if take("$dir/ask") is .Some(command) { offline_skill(b, command) }
+    if take("$dir/import").is_some() { let _ = write("$dir/import-result", picked_file(mut b)) }
+    if take("$dir/text-pick") is .Some(id) { pick_text(dir, id) }
+    if take("$dir/transfer.json") is .Some(raw) {
+        let job: Option<LibraryJob> = try std.json.decode<LibraryJob>(raw)
+        let result = if job is .Some(op) { (transfer_asset(mut b, op) ?? std.json.Value.Null).encode() } else { "null" }
+        let _ = write("$dir/transfer-result", result)
+    }
+    move active
+}
+
+// Only the handshake carries data. EOF, a hangup or a stray second message
+// ends the project. A dead editor cannot leave an idle broker behind.
+priv fn owner_alive() -> bool needs { std.os.Libc, PipeInput } {
+    if std.os.target() == .Windows {
+        let n = 0u32
+        return PipeInput.peek(PipeInput.stdin(-10), 0, 0, 0, mut n, 0) != 0 && n == 0
+    }
+    let fds = std.os.poll_batch(0, std.os.POLLIN)
+    let ready = std.os.Libc.poll(mut fds, std.ffi.CNfds.from_u64(1), 0) catch {
+        std.os.Errno { code } => return code == std.os.EINTR
+    }
+    ready == 0
+}
+
+priv fn watch_preview(dir: str, move prev: Option<std.sys.IoChild>) -> Option<std.sys.IoChild>
+    needs { std.sys.Fs, std.sys.Process } {
+    let request = take("$dir/watch")
+    if move prev is .Some(child) {
+        if request.is_none() && (child.try_wait() ?? .Some(.Unknown)).is_none() { return .Some(move child) }
+        child.abort()
+    }
+    if request == .Some("discard") { cleanup_tree("$dir/draft"); return .None }
+    let uid = std.Uuid.parse(request ?? return .None) ?? return .None
+    let path = "$dir/draft/${uid.text()}.mp4"
+    if !regular(path) { return .None }
+    let cmd = std.sys.command("ffplay")
+    let title = "Clawcut preview"
+    if regular("$dir/draft/original.mp4") {
+        // The movie filter uses a constant private filename. No project
+        // name, path or program text is interpolated into the filter graph.
+        cmd.cwd = "$dir/draft"
+        title = "Clawcut   •   Original (left)   /   Edited (right)"
+        add_args(mut cmd, ["-vf", "movie=original.mp4:format_name=mov,setpts=PTS-STARTPTS[before];[before][in]hstack=shortest=1[out]"])
+    }
+    add_args(mut cmd, ["-v", "error", "-autoexit", "-window_title", title, "-protocol_whitelist", "file", path])
+    .Some(std.sys.spawn_io(cmd, std.sys.SpawnOptions { stdin: .Null, stdout: .Null, stderr: .Null,
+        own_group: false, reset_sigpipe: true }) ?? return .None)
+}
+
+priv fn media_worker() -> u8
+    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Random, std.sys.Clock, std.sys.Stdio, std.os.Libc, PipeInput } {
+    let lines = std.io.StdinLineReader.new(std.io.Options { max_line_bytes: 8388608 })
+    let .Some(line) = lines.next_line() ?? return 2 else { return 2 }
+    let req = std.json.decode<WorkerRequest>(line) ?? return 2
+    let dir = req.session.clone()
+    if !absolute(dir) || (std.sys.Fs.lstat(dir) ?? return 2).kind != .Dir { return 2 }
+    let name = if req.open.project.is_empty() { folder_choice(dir, req.open.create) ?? return 1 } else { req.open.project.clone() }
+    if name.is_empty() { let _ = emit("cancel"); return 0 }
+    let b = prepare_project(req, name) ?? return 1
+    let cache = Vec.new<str>()
+    let decoder = Decoder.Idle
+    let thumbs = Vec.new<ThumbRead>()
+    defer stop_thumbs(move thumbs)
+    let bank = ScrubFrames {}
+    let scrub_decoder = ScrubDecoder.Idle
+    let monitor = Listening.Idle
+    let scheduler = Scheduler.Resting
+    let reports: Option<ReportScan> = .None
+    let beats = Vec.new<ThumbRead>()
+    defer stop_thumbs(move beats)
+    let poster = ""
+    let sandbox = SandboxProcess.Idle
+    let inspector = Inspector.Idle
+    let preview: Option<std.sys.IoChild> = .None
+    while owner_alive() {
+        monitor = monitor_audio(b, move monitor)
+        preview = watch_preview(dir, move preview)
+        scheduler = schedule_speech(mut b, move scheduler, !(monitor is .Idle))
+        serve_phrases(b.speech, dir)
+        reports = serve_reports(b, move reports)
+        serve_beat(b, mut beats, mut poster)
+        if move take("$dir/log-folder") is .Some(id) && (try std.Uuid.parse(id)) is .Ok(uid) && uid.text() == id {
+            let folder = ask_panel(dir, "logs") ?? "failed"
+            if !write("$dir/log-folder-$id",folder) { break }
+        }
+        // A library switch cannot race an outstanding write to a global slot.
+        if thumbs.is_empty() && move take("$dir/device-folder") is .Some(kind) {
+            let result = pick_device_folder(mut b, kind, !req.open.library.is_empty()) ?? "failed"
+            if !write("$dir/device-folder-result", result) { break }
+        }
+        inspector = monitor_inspection(b, move inspector)
+        sandbox = broker_jobs(mut b, move sandbox)
+        decoder = decode_frames(b, move decoder, mut cache, mut bank)
+        let busy = monitor is .Playing { .. } || decoder is .Running { .. }
+        scrub_decoder = warm_scrub(b, mut bank, move scrub_decoder, busy)
+        let picking = std.sys.Fs.exists("$dir/device-folder") ?? false
+        // A paused read-ahead may still own the decoder when a drag starts.
+        // Keep supplying posters until the first scrub ranges are available.
+        next_thumbs(mut b, mut thumbs, picking || (busy && !(monitor is .Scrubbing { .. })))
+        std.sys.Clock.sleep(std.time.millis(10))
+    }
+    if move scrub_decoder is .Reading { child, .. } { child.abort() }
+    if move decoder is .Running { child, .. } { child.abort() }
+    match move monitor {
+        .Idle => {},
+        .Playing { child, .. } => child.abort(),
+        .Scrubbing { child, .. } => { if move child is .Some(process) { process.abort() } },
+    }
+    if move scheduler is .Running { child, .. } { child.abort() }
+    if move preview is .Some(child) { child.abort() }
+    if move inspector is .Running { child, .. } { child.abort(); cleanup_tree("$dir/inspection-task") }
+    if move sandbox is .Running { child, .. } { stop_sandbox(move child) }
+    0
+}

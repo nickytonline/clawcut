@@ -1,0 +1,175 @@
+namespace studio
+
+priv fn caption_toggle_id() -> ui.Id {
+    project_deck().child("preview").child("transport").child("sound").child("captions").child("hit")
+}
+
+test "Preview captions are offered beside sound for imported timeline phrases" {
+    let .Some(s) = example() else { assert false; return }
+    let next = s.project.cut.clone()
+    next.markers.push(clawcut.Marker { id: "a", at: 10, kind: "phrase", text: "Intro" })
+    changed(mut s, move next, "Imported transcript")
+    let scene = ui.Scene.open<Action>(4096, 1050.0, 700.0)
+    scene.prefer(.Instant)
+    let sh = ui.FakeShell {}
+    let _ = scene.step_with(s, mut sh, ui.OutlineText {}, screen)
+    let id = caption_toggle_id()
+    assert scene.rect_of(id).is_some()
+    assert scene.a11y.speak(id).contains("Toggle preview captions")
+    let .Some(bounds) = scene.rect_of(id) else { assert false; return }
+    let sound = project_deck().child("preview").child("transport").child("sound")
+    let .Some(audio) = scene.rect_of(sound.child("audio").child("hit")) else { assert false; return }
+    assert bounds.x+bounds.w <= audio.x && bounds.y == audio.y
+    assert !s.show_captions
+    setup_click(mut scene, mut s, id)
+    assert s.show_captions && current_caption(s, .Viewer).is_empty()
+    act(mut s, .Seek { frame: 10 })
+    scene.invalidate()
+    let _ = scene.step_with(s, mut sh, ui.OutlineText {}, screen)
+    let screen_id = project_deck().child("preview").child("stage").child("screen")
+    let text = screen_id.child("overlay").child("backdrop").child("caption")
+    let .Some(r) = scene.rect_of(text) else { assert false; return }
+    let .Some(image) = scene.rect_of(screen_id) else { assert false; return }
+    assert r.w > 12.0 && r.x >= image.x && r.x+r.w <= image.x+image.w && r.y+r.h <= image.y+image.h
+    assert current_caption(s, .Viewer) == "Intro"
+    assert scene.focused() == id
+    scene.input_with(mut s, .Key { key: .Space }, screen, handle)
+    let _ = scene.step_with(s, mut sh, ui.OutlineText {}, screen)
+    assert scene.rect_of(text).is_none() && !s.show_captions && s.playback == .Paused
+    scene.input_with(mut s, .Key { key: .Enter }, screen, handle)
+    assert s.show_captions && s.popup is .Closed && s.frame == 10
+    assert s.rev == 2 && s.past.is_empty() && !s.quiet
+}
+
+test "Preview captions follow scrubbing over cuts, combine phrases and refresh after undo" {
+    let .Some(s) = example() else { assert false; return }
+    s.project.cut.markers = [
+        clawcut.Marker { id: "late", kind: "phrase", text: "After", at: 77 },
+        clawcut.Marker { id: "cue", kind: "phrase", text: " Hello ", at: 29 },
+        clawcut.Marker { id: "beat", kind: "beat", text: "Skip", at: 35 },
+        clawcut.Marker { id: "same", kind: "phrase", text: "world", at: 29 }]
+    refresh_captions(mut s)
+    act(mut s, .Select { index: 0 })
+    act(mut s, .Seek { frame: 45 })
+    act(mut s, .Edit { op: "split" })
+    assert s.project.cut.clips.len() == 2
+    act(mut s, .Captions { view: .Viewer })
+    act(mut s, .Scrub { kind: .Start, frame: 28 })
+    assert current_caption(s, .Viewer).is_empty()
+    for f in [29i64, 44, 45, 46, 76] {
+        act(mut s, .Scrub { kind: .Move, frame: f })
+        assert current_caption(s, .Viewer) == "Hello world"
+    }
+    act(mut s, .Scrub { kind: .End, frame: 77 })
+    assert current_caption(s, .Viewer) == "After"
+    act(mut s, .Library { tab: .Notes })
+    act(mut s, .Marker { id: "late", event: .Remove })
+    assert current_caption(s, .Viewer) == "Hello world"
+    act(mut s, .Undo)
+    assert current_caption(s, .Viewer) == "After" && s.show_captions
+    act(mut s, .Redo)
+    assert current_caption(s, .Viewer) == "Hello world"
+}
+
+test "Preview captions skip beats, blank rows and phrases beyond the end of the cut" {
+    let .Some(s) = example() else { assert false; return }
+    s.project.cut.markers = [
+        clawcut.Marker { id: "a", kind: "beat", text: "Beat", at: 10 },
+        clawcut.Marker { id: "b", kind: "phrase", text: "  ", at: 25 },
+        clawcut.Marker { id: "c", kind: "phrase", text: "Too late", at: 120 }]
+    refresh_captions(mut s)
+    act(mut s, .Captions { view: .Viewer })
+    assert !s.show_captions && s.past.is_empty()
+    let scene = ui.Scene.open<Action>(4096, 1120.0, 720.0)
+    let sh = ui.FakeShell {}
+    let _ = scene.step_with(s, mut sh, ui.OutlineText {}, screen)
+    assert scene.rect_of(caption_toggle_id()).is_none()
+}
+
+test "Preview captions in cut review use the audition frame and a separate switch" {
+    let .Some(s) = example() else { assert false; return }
+    s.project.cut.markers = [
+        clawcut.Marker { id: "start", kind: "phrase", text: "First clip", at: 10 },
+        clawcut.Marker { id: "end", kind: "phrase", text: "Second clip", at: 80 }]
+    act(mut s, .Select { index: 0 })
+    act(mut s, .Seek { frame: 80 })
+    act(mut s, .Edit { op: "split" })
+    act(mut s, .Captions { view: .Viewer })
+    act(mut s, .Tool { tool: .Cuts })
+    assert s.show_captions && !s.review_captions
+    let scene = ui.Scene.open<Action>(4096, 1400.0, 900.0)
+    scene.prefer(.Instant)
+    let listen = cut_viewer_id().child("controls").child("listen")
+    setup_click(mut scene, mut s, listen.child("captions").child("hit"))
+    assert s.review_captions && current_caption(s, .Cuts) == "First clip"
+    assert current_caption(s, .Viewer) == "Second clip" && preview_frame(s) == 20
+    act(mut s, join_event(s, .Play))
+    assert preview_frame(s) == 20 && current_caption(s, .Cuts) == "First clip"
+    assert s.frame == 80 && current_caption(s, .Viewer) == "Second clip"
+    act(mut s, .Captions { view: .Viewer })
+    assert s.show_captions && s.playback == .Playing
+    act(mut s, .Dismiss)
+    act(mut s, .Tool { tool: .Cuts })
+    assert !s.review_captions && s.show_captions && s.past.len() == 1
+}
+
+test "Preview captions leave a pending pause proposal intact" {
+    let .Some(s) = example() else { assert false; return }
+    s.project.cut.markers = [clawcut.Marker { id: "cue", kind: "phrase", text: "Welcome", at: 15 }]
+    refresh_captions(mut s)
+    let data = json(r#"{"results":[{"ranges":[{"start":15,"end":39},{"start":60,"end":80}]}]}"#)
+    assert !scanned(mut s, json("{}"), data, "batch").error
+    let .Some(before) = current_batch(s) else { assert false; return }
+    let scene = ui.Scene.open<Action>(4096, 1400.0, 900.0)
+    scene.prefer(.Instant)
+    let heading = ui.Id.root().child("workspace").child("review").child("paper").child("summary")
+    setup_click(mut scene, mut s, heading.child("captions").child("hit"))
+    assert s.review_captions && !s.show_captions
+    let .Some(after) = current_batch(s) else { assert false; return }
+    assert before.batchId == after.batchId
+    act(mut s, .PauseReview { event: .Play { index: 1, mode: .Removed } })
+    assert preview_frame(s) == 60 && current_caption(s, .Pauses) == "Welcome"
+    act(mut s, .PauseReview { event: .Close })
+    act(mut s, .Captions { view: .Pauses })
+    act(mut s, .PauseReview { event: .Resume })
+    assert s.review_captions && s.frame == 0 && s.rev == 1 && s.past.is_empty()
+}
+
+test "Preview captions stay inside a portrait picture and wrap in a narrow viewer" {
+    let .Some(s) = example() else { assert false; return }
+    s.project.cut.portrait = true
+    s.project.cut.markers = [clawcut.Marker { id: "cue", kind: "phrase", text: "Walk through the dashboard with me.", at: 0 }]
+    refresh_captions(mut s)
+    s.image_key = preview_key(s.rev, 0)
+    s.image = ui.ImageId { raw: 1 }
+    let scene = ui.Scene.open<Action>(4096, 1050.0, 700.0)
+    scene.prefer(.Instant)
+    let sh = ui.FakeShell {}
+    setup_click(mut scene, mut s, caption_toggle_id())
+    let _ = scene.step_with(s, mut sh, ui.OutlineText {}, screen)
+    let picture = project_deck().child("preview").child("stage").child("screen")
+    let .Some(box) = scene.rect_of(picture) else { assert false; return }
+    let .Some(text) = scene.rect_of(picture.child("overlay").child("backdrop")) else { assert false; return }
+    assert text.w <= box.h*9.0/16.0*0.9+1.0
+    assert text.h > 25.0 && text.y >= box.y && text.y+text.h < box.y+box.h
+    assert std.f32.abs(text.x+text.w/2.0-box.x-box.w/2.0) < 1.0
+}
+
+test "Preview captions use the timeline clock during opening holds and overlapping dialogue" {
+    let .Some(s) = example() else { assert false; return }
+    s.project.cut.clips[0].openingHold = .Some(20)
+    s.project.cut.clips.push(clawcut.Clip { id: "voice", asset: .Some("source"), track: "voice", offset: 30,
+        start: 5, frames: 25, fade: .Null })
+    s.project.cut.clips.push(clawcut.Clip { id: "end", card: .Some("End"), frames: 120, fade: .Null })
+    s.project.cut.markers = [
+        clawcut.Marker { id: "first", kind: "phrase", text: "Hold", at: 6 },
+        clawcut.Marker { id: "second", kind: "phrase", text: "Speech", at: 12 }]
+    refresh_captions(mut s)
+    act(mut s, .Captions { view: .Viewer })
+    for at in [6i64, 11, 12, 20, 119, 120, 191, 192] {
+        act(mut s, .Seek { frame: at })
+        let expected = if at < 12 { "Hold" } else if at < 192 { "Speech" } else { "" }
+        assert current_caption(s, .Viewer) == expected && s.frame == at
+    }
+    assert s.rev == 1 && s.past.is_empty()
+}

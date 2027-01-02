@@ -1,0 +1,215 @@
+namespace studio
+
+// Each job runs outside the media loop. Only the broker supplies the media
+// path and stamp; a client cannot supply a cache key, model or executable.
+@derive(std.Json)
+priv struct SpeechTask { path: str, stamp: str, frames: i64, key: str, at: i64 }
+
+@derive(std.Json)
+priv struct SpeechResult { key: str, chunks: Vec<SpeechChunk> }
+
+// Match Electron's five-field recording fingerprint. Require the same
+// device as the cache, a representable file ID and precise change time.
+// Recent or coarse timestamps can alias a later edit. Skip the extra
+// database reads and writes for small recordings.
+priv fn reusable_fingerprint(st: std.sys.Stat, device: u64, now: i64) -> Option<str> {
+    let changed = st.changed.ns
+    if st.len < 16*1024*1024 || device == 0 || st.dev != device || st.inode_hi != 0 || st.inode == 0 ||
+        changed <= 0 || changed%100 == 0 || now < changed || now-changed < 2_000_000_000 { return .None }
+    .Some("${st.dev}:${st.inode}:${st.len}:${st.modified.ns}:$changed")
+}
+
+priv fn saved_fingerprint(st: std.sys.Stat) -> Option<str> needs { std.sys.Fs, std.sys.Env, std.sys.Clock } {
+    if std.os.target() == .Windows { return .None }
+    let home = std.sys.Fs.stat(studio_home() ?? return .None) ?? return .None
+    reusable_fingerprint(st, home.dev, std.sys.Clock.wall().ns)
+}
+
+priv fn content_key(task: SpeechTask, mut cache: std.sys.IoChild) -> Option<str>
+    needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock } {
+    let fd = std.sys.Fs.open(task.path, .ReadNonBlockNoFollow) ?? return .None
+    defer std.sys.Fs.close_quiet(move fd)
+    let stat = std.sys.Fs.stat_fd(fd) ?? return .None
+    if stat.kind != .File || recording_identity(stat) != task.stamp ||
+        stat != (std.sys.Fs.lstat(task.path) ?? return .None) { return .None }
+    let prefix = "whisper-base-a0-v1:3600:${task.frames}:"
+    let fingerprint = saved_fingerprint(stat)
+    if fingerprint is .Some(stamp) {
+        let raw = cache_request(mut cache, "{\"op\":\"recall\",\"stamp\":\"$stamp\"}") ?? return .None
+        let digest = std.json.decode<str>(raw) ?? ""
+        if digest.len() == 64 && std.enc.is_lower_hex(digest) {
+            if (std.sys.Fs.stat_fd(fd) ?? return .None) != stat || recording_stamp(task.path) != task.stamp { return .None }
+            return .Some("$prefix$digest")
+        }
+    }
+    let hash = std.crypto.Sha256.new()
+    let at = 0u64
+    let bytes = std.bytes.Bytes.with_capacity(1048576)
+    while at < stat.len {
+        bytes.clear()
+        let n = std.sys.Fs.read_at(fd, at, std.num.min(1048576u64, stat.len-at), mut bytes) ?? return .None
+        if n == 0 { return .None }
+        hash.update(bytes.view_of())
+        at += n
+    }
+    if (std.sys.Fs.stat_fd(fd) ?? return .None) != stat || recording_stamp(task.path) != task.stamp { return .None }
+    let digest = std.enc.hex_32(hash.finish())
+    if fingerprint is .Some(stamp) {
+        let _ = cache_request(mut cache, "{\"op\":\"remember\",\"stamp\":\"$stamp\",\"digest\":\"$digest\"}") ?? return .None
+    }
+    .Some("$prefix$digest")
+}
+
+// One process per lookup. The worker closes SQLite between messages so the
+// hash pass holds no database lock, even for multi-hour recordings.
+priv fn open_cache() -> Option<std.sys.IoChild> needs { std.sys.Process, std.sys.Fs, std.sys.Env } {
+    let home = studio_home() ?? return .None
+    let worker = if std.os.target() == .Windows { "clawcut-transcripts.exe" } else { "clawcut-transcripts" }
+    let exe = std.sys.Fs.resolve(std.sys.Process.self_path() ?? return .None) ?? return .None
+    let out_dir = std.path.parent_in(std.path.host_flavor(), exe) ?? return .None
+    let cmd = std.sys.command(native_path(out_dir, worker))
+    std.sys.arg(mut cmd, home)
+    .Some(std.sys.spawn_io(cmd, std.sys.SpawnOptions { stdin: .Pipe, stdout: .Capture, stderr: .Null,
+        own_group: false, reset_sigpipe: true }) ?? return .None)
+}
+
+priv fn cache_request(mut child: std.sys.IoChild, raw: str) -> Option<str> needs { std.sys.Process, std.sys.Clock } {
+    let bytes = std.bytes.Bytes.new()
+    bytes.push_str(raw)
+    bytes.push_str("\n")
+    child.write_all(bytes.view_of()) catch { std.sys.IoError { .. } => return .None }
+    bytes.clear()
+    let timer = std.time.Timer.start()
+    while timer.elapsed_ns() < 15_000_000_000 {
+        let left = 15_000_000_000u64-std.num.min(timer.elapsed_ns(), 15_000_000_000u64)
+        let n = child.read_stdout_within(mut bytes, left) ?? return .None
+        if n == 0 || bytes.len() > 33554432 { return .None }
+        if bytes.view_of()[bytes.len()-1] == 10 { return .Some((bytes.into_str() ?? return .None).trim().clone()) }
+    }
+    .None
+}
+
+priv fn cached_recording(task: SpeechTask) -> Option<SpeechResult>
+    needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock } {
+    let cache = open_cache() ?? return .None
+    defer cache.abort()
+    let key = content_key(task, mut cache) ?? return .None
+    let raw = cache_request(mut cache, "{\"op\":\"load\",\"key\":\"$key\"}") ?? return .None
+    let chunks = std.json.decode<Vec<SpeechChunk>>(raw) ?? return .None
+    .Some(SpeechResult { key, chunks })
+}
+
+priv fn whisper_model() -> Option<str> needs { std.sys.Fs, std.sys.Env } {
+    let _ = std.sys.which("whisper", .BinaryOnly) ?? return .None
+    let cache = std.sys.Env.var_non_empty("XDG_CACHE_HOME") ?? "${std.sys.home_dir() ?? return .None}/.cache"
+    let model = std.sys.Fs.resolve("$cache/whisper/base.pt") ?? return .None
+    if !regular(model) { return .None }
+    .Some(move model)
+}
+
+priv fn recognize(file: str, model: str, temp: str, stop: str = "") -> Option<std.json.Value> needs { std.sys.Fs, std.sys.Process } {
+    let cmd = std.sys.command("whisper")
+    cmd.timeout_ns = 7_200_000_000_000
+    add_args(mut cmd, [file.clone(), "--model", model.clone(), "--output_format", "json",
+        "--output_dir", temp.clone(), "--verbose", "False", "--fp16", "False", "--word_timestamps", "True"])
+    if stop.is_empty() {
+        let _ = capture_bytes(cmd, 1048576) ?? return .None
+    } else if !run_encoder(cmd, stop) { return .None }
+    let segments = prop(json(bounded_file("$temp/video.json", 33554432) ?? return .None), "segments")
+    if !(segments is .List { .. }) { return .None }
+    .Some(move segments)
+}
+
+priv fn timed_words(segments: std.json.Value, origin: i64, duration_ms: i64, first: i64, last: i64) -> Option<Vec<TimedWord>> {
+    let words = Vec.new<TimedWord>()
+    let .List { items } = segments else { return .None }
+    for i in 0..items.len() {
+        let seg = items[i]
+        let parts = std.json.decode<Vec<std.json.Value>>(prop(seg, "words").encode()) ?? []
+        let fallback = parts.is_empty()
+        if fallback { parts.push(seg.clone()) }
+        for word in parts {
+            let start = origin+speech_ms(word, "start")
+            let end = origin+std.num.min(duration_ms, speech_ms(word, "end"))
+            let text = value(word, if fallback { "text" } else { "word" })
+            let midpoint = (start+end)*15
+            if start >= end || midpoint < first*1000 || midpoint >= last*1000 || text.trim().is_empty() { continue }
+            if utf16_units(text) > 2000 || words.len() >= 10000 { return .None }
+            words.push(TimedWord { start, end, text })
+        }
+    }
+    .Some(move words)
+}
+
+priv fn transcribe_window(task: SpeechTask, temp: str) -> Option<Vec<TimedWord>> needs { std.sys.Fs, std.sys.Process, std.sys.Env } {
+    let model = whisper_model() ?? return .None
+    let start = std.num.max(0, task.at-30)
+    let end = std.num.min(task.frames, task.at+CHUNK)
+    let cmd = ffmpeg()
+    safe_input(mut cmd, "", CONTAINERS)
+    add_args(mut cmd, ["-ss", "${start/30}", "-i", task.path.clone(), "-map", "0:a:0", "-vn",
+        "-t", "${(end+30-start).to_f64()/30.0}", "-af", "aresample=16000:first_pts=0", "-ac", "1",
+        "-ar", "16000", "-f", "s16le", "pipe:1"])
+    let pcm = capture_bytes(cmd, 4*1024*1024) ?? return .None
+    let silent = true
+    for sample in pcm { if sample != 0 { silent = false; break } }
+    if silent { return .Some([]) }
+    let audio = "$temp/video.wav"
+    let wav = std.bytes.Bytes.with_capacity(44+pcm.len())
+    wav.push_str("RIFF")
+    wav.push_u32_le(36+pcm.len().to_u32())
+    wav.push_str("WAVEfmt ")
+    for n in [16u32, 65537u32, 16000u32, 32000u32, 1048578u32] { wav.push_u32_le(n) }
+    wav.push_str("data")
+    wav.push_u32_le(pcm.len().to_u32())
+    wav.push_bytes(pcm.view_of())
+    if !exclusive(audio, wav.view_of()) { return .None }
+    let segments = recognize(audio, model, temp) ?? return .None
+    timed_words(segments, start*1000/30, pcm.len().to_i64()/32, task.at, end)
+}
+
+priv fn speech_task(dir: str) -> u8 needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock } {
+    let task = std.json.decode<SpeechTask>(bounded_file("$dir/task", 65536) ?? return 2) ?? return 2
+    if task.frames < 1 || task.frames > 648000 || task.stamp.is_empty() || recording_stamp(task.path) != task.stamp { return 2 }
+    let reply = if task.key.is_empty() {
+        cached_recording(task) ?? return 1
+    } else {
+        if task.at < 0 || task.at >= task.frames || task.at%CHUNK != 0 { return 2 }
+        let words = transcribe_window(task, dir) ?? return 1
+        if recording_stamp(task.path) != task.stamp { return 1 }
+        let save = "{\"op\":\"put\",\"key\":${std.json.encode(task.key)},\"at\":${task.at},\"words\":${std.json.encode(words)}}"
+        let cache = open_cache() ?? return 1
+        defer cache.abort()
+        if (cache_request(mut cache, save) ?? "") != "true" { return 1 }
+        SpeechResult { key: task.key.clone(), chunks: [SpeechChunk { at: task.at, words }] }
+    }
+    if recording_stamp(task.path) != task.stamp || !write("$dir/result", std.json.encode(reply)) { return 1 }
+    0
+}
+
+test "recording fingerprints require stable precise timestamps and a matching device" {
+    let st = std.sys.Stat { kind: .File, len: 16777216, dev: 12, inode: 34,
+        modified: std.time.Timestamp { ns: 456 }, changed: std.time.Timestamp { ns: 1000000001 } }
+    let now = 3000000001i64
+    assert reusable_fingerprint(st, 12, now) == .Some("12:34:16777216:456:1000000001")
+    assert reusable_fingerprint(st, 12, now-1).is_none()
+    assert reusable_fingerprint(st, 12, 0).is_none()
+    assert reusable_fingerprint(st, 21, now).is_none()
+    st.len -= 1
+    assert reusable_fingerprint(st, 12, now).is_none()
+    st.len += 1
+    st.inode = 0
+    assert reusable_fingerprint(st, 12, now).is_none()
+    st.inode = 34
+    st.inode_hi = 9
+    assert reusable_fingerprint(st, 12, now).is_none()
+    st.inode_hi = 0
+    st.changed = std.time.Timestamp { ns: 1000000000 }
+    assert reusable_fingerprint(st, 12, now).is_none()
+}
+
+test "speech overlapping recognition windows assign words once and clip to actual PCM" {
+    let segments = json(r#"[{"words":[{"start":0,"end":0.3,"word":" skip"},{"start":0.8,"end":1.2,"word":" include"}]},{"start":1.4,"end":2.5,"text":" fallback"}]"#)
+    let .Some(words) = timed_words(segments, 119000, 1800, 3600, 7200) else { assert false; return }
+    assert words.len() == 2 && words[0].start == 119800 && words[1].end == 120800
+}

@@ -1,0 +1,207 @@
+namespace studio
+
+// Model choices use the same device identifiers as the packaged editor.
+// The API has one fixed choice. It never uses a subscription profile.
+@derive(Copy, Eq)
+pub enum Provider { Ollama, ChatGPT, OpenAI, Copilot }
+
+priv const API_CHOICE: str = "@openai"
+priv const API_MODEL: str = "gpt-4.1-mini"
+
+priv fn is_plan(plan: Provider) -> bool { plan is .ChatGPT | .Copilot }
+
+priv fn subscription_key(plan: Provider) -> str {
+    match plan { .ChatGPT => "chatgpt", .Copilot => "copilot", .Ollama | .OpenAI => "" }
+}
+
+priv fn provider_name(plan: Provider) -> str {
+    match plan { .ChatGPT => "ChatGPT", .OpenAI => "OpenAI API", .Copilot => "GitHub Copilot", .Ollama => "Ollama" }
+}
+
+priv fn provider_id(plan: Provider) -> str {
+    match plan { .ChatGPT => "openai", .Copilot => "github-copilot", .Ollama | .OpenAI => "" }
+}
+
+priv fn provider_for(choice: str) -> Provider {
+    if choice == API_CHOICE { return .OpenAI }
+    if choice.starts_with("@chatgpt/") { return .ChatGPT }
+    if choice.starts_with("@copilot/") { return .Copilot }
+    .Ollama
+}
+
+priv fn id_for(choice: str) -> str {
+    if choice == API_CHOICE { return API_MODEL }
+    if provider_for(choice) == .Ollama { return choice.clone() }
+    let prefix = "@${subscription_key(provider_for(choice))}/"
+    choice[prefix.len()..choice.len()].clone()
+}
+
+priv fn subscription_model(plan: Provider, id: str) -> bool {
+    match plan {
+        .Ollama | .OpenAI => false,
+        .ChatGPT => id.len() >= 5 && id.len() <= 84 && intent(id, "^gpt-[a-z0-9.-]+$"),
+        .Copilot => {
+            let lower = std.text.lower(id)
+            id.len() <= 128 && !lower.contains("cloud") && !lower.contains("embedding") &&
+                intent(id, "^[a-zA-Z0-9][a-zA-Z0-9._-]*$")
+        },
+    }
+}
+
+priv fn valid_choice(choice: str) -> bool {
+    if choice == API_CHOICE { return true }
+    let plan = provider_for(choice)
+    if plan == .Ollama { local_model(choice) } else { subscription_model(plan, id_for(choice)) }
+}
+
+priv fn model_destination(choice: str) -> str {
+    let plan = provider_for(choice)
+    if plan == .Ollama { return choice.clone() }
+    if plan == .OpenAI { return "OpenAI API · $API_MODEL" }
+    "${provider_name(plan)} plan · ${id_for(choice)}"
+}
+
+priv fn subscription_list(plan: Provider, raw: str) -> Option<Vec<str>> {
+    let ids = std.json.decode<Vec<str>>(raw) ?? return .None
+    if !is_plan(plan) || ids.len() > 1024 { return .None }
+    let choices = Vec.new<str>()
+    for id in ids {
+        if !subscription_model(plan, id) { return .None }
+        let choice = "@${subscription_key(plan)}/$id"
+        if choices.contains(choice) { return .None }
+        choices.push(move choice)
+    }
+    .Some(move choices)
+}
+
+priv fn profile_id(plan: Provider) -> str {
+    match plan { .ChatGPT => "openai:clawcut", .Copilot => "github-copilot:github", .Ollama | .OpenAI => "" }
+}
+
+priv fn provider_config(plan: Provider, config: std.json.Value) -> bool {
+    if !is_plan(plan) || !unique_keys(config) { return false }
+    let .List { items: plugins } = prop(prop(config, "plugins"), "allow") else { return false }
+    let order = prop(prop(config, "auth"), "order")
+    let .List { items: profiles } = prop(order, provider_id(plan)) else { return false }
+    plugins.len() == 1 && plugins[0].as_str() == .Some(provider_id(plan)) &&
+        profiles.len() == 1 && profiles[0].as_str() == .Some(profile_id(plan))
+}
+
+priv fn signed_in(plan: Provider, data: std.json.Value) -> bool {
+    if !unique_keys(data) || !is_plan(plan) { return false }
+    let .List { items } = prop(data, "profiles") else { return false }
+    if items.len() != 1 { return false }
+    let p = items[0]
+    let profile = profile_id(plan)
+    let kind = if plan == .ChatGPT { "oauth" } else { "token" }
+    value(p, "provider") == provider_id(plan) && value(p, "id") == profile && value(p, "type") == kind
+}
+
+priv fn subscription_output(choice: str, data: std.json.Value) -> Option<str> {
+    let plan = provider_for(choice)
+    if !is_plan(plan) || !valid_choice(choice) || !unique_keys(data) ||
+        !(prop(data, "ok").as_bool() ?? false) || value(data, "capability") != "model.run" ||
+        value(data, "transport") != "local" || value(data, "provider") != provider_id(plan) ||
+        value(data, "model") != id_for(choice) { return .None }
+    let .List { items } = prop(data, "outputs") else { return .None }
+    if items.len() != 1 { return .None }
+    let text = value(items[0], "text")
+    if text.is_empty() || text.len() > 32768 { return .None }
+    .Some(move text)
+}
+
+priv struct Subscription {
+    plan: Provider, home: str, node: str, cli: str, env: Vec<str>
+}
+
+// Keep the provider CLI, its configuration and its dedicated account home
+// separate from project files. No agent command runs under this identity.
+priv fn subscription(root: str, plan: Provider) -> Option<Subscription>
+    needs { std.sys.Fs, std.sys.Env, std.sys.Process } {
+    let home = account_home(root, plan, false) ?? return .None
+    let config = native_path(home, "openclaw.json")
+    let state = native_path(home, "state")
+    if !regular(config) || (std.sys.Fs.lstat(state) ?? return .None).kind != .Dir { return .None }
+    if !provider_config(plan, json(bounded_file(config, 262144) ?? return .None)) { return .None }
+    let exe = std.sys.Fs.resolve(std.sys.Process.self_path() ?? return .None) ?? return .None
+    let out = std.path.parent_in(std.path.host_flavor(), exe) ?? return .None
+    let base = std.path.parent_in(std.path.host_flavor(), out) ?? return .None
+    let runtime = std.sys.Env.var_non_empty("CLAWCUT_OPENCLAW_PROVIDER_CLI") ??
+        native_path(base, ".clawcut/runtime/npm-2026.12.14/node_modules/openclaw/openclaw.mjs")
+    if !std.path.OsPath.from_str(runtime).is_absolute() { return .None }
+    let cli = std.sys.Fs.resolve(runtime) ?? return .None
+    let node = std.sys.Fs.resolve(std.sys.which("node", .BinaryOnly) ?? return .None) ?? return .None
+    if !regular(cli) || !regular(node) || !outside_project(root, cli) || !outside_project(root, node) { return .None }
+    let env: Vec<str> = ["HOME=$home","OPENCLAW_HOME=$home","OPENCLAW_STATE_DIR=$state",
+        "OPENCLAW_CONFIG_PATH=$config","CODEX_HOME=${native_path(home, "codex")}"]
+    if std.os.target() == .Windows {
+        env.push("USERPROFILE=$home")
+        env.push("SystemRoot=${std.sys.Env.var_non_empty("SystemRoot") ?? return .None}")
+    }
+    env.push("PATH=${std.sys.Env.var_non_empty("PATH") ?? return .None}")
+    .Some(Subscription { plan, home, node, cli, env: move env })
+}
+
+priv fn inventory(account: Subscription) -> Option<Vec<str>> needs { std.sys.Fs } {
+    let raw = bounded_file(native_path(account.home, "clawcut-models.json"), 262144) ?? return .None
+    subscription_list(account.plan, raw)
+}
+
+priv fn subscription_command(account: Subscription, args: Vec<str>, input: str, end: u64) -> Option<std.json.Value>
+    needs { std.sys.Process, std.sys.Clock, std.os.Libc, PipeInput } {
+    let now = std.sys.Clock.now()
+    if now >= end { return .None }
+    let cmd = std.sys.command(account.node)
+    cmd.cwd = account.home.clone()
+    cmd.env = .Some(account.env.clone())
+    std.sys.arg(mut cmd, account.cli)
+    add_args(mut cmd, args)
+    std.sys.arg(mut cmd, "--json")
+    let ms = std.num.min(90000, (end-now)/1_000_000)
+    let raw = bounded_command(cmd, 4000000, ms, input) ?? return .None
+    .Some(json(raw))
+}
+
+priv fn verify_subscription(account: Subscription, end: u64) -> bool
+    needs { std.sys.Process, std.sys.Clock, std.os.Libc, PipeInput } {
+    let args: Vec<str> = ["models","auth","list","--provider",provider_id(account.plan)]
+    signed_in(account.plan, subscription_command(account, args, "", end) ?? return false)
+}
+
+// The authenticated Gateway has requested one model decision. Only the
+// editor's projected context crosses the boundary, via stdin. Never pass
+// credentials to the sandbox or accept a model-originated command line.
+priv fn subscription_infer(root: str, choice: str, ctx: AgentContext, end: u64) -> Option<str>
+    needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock, std.os.Libc, PipeInput } {
+    let plan = provider_for(choice)
+    if !is_plan(plan) || !valid_choice(choice) { return .None }
+    let account = subscription(root, plan) ?? return .None
+    if !(inventory(account) ?? return .None).contains(choice) || !verify_subscription(account, end) { return .None }
+    let target = "${provider_id(plan)}/${id_for(choice)}"
+    let args: Vec<str> = ["infer","model","run","--local","--model",target,"--prompt-stdin"]
+    let prompt = "${planner_system(ctx)}\n\n${provider_context(ctx)}"
+    subscription_output(choice, subscription_command(account, args, prompt, end) ?? return .None)
+}
+
+priv fn list_subscription(key: str) -> u8
+    needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock, std.os.Libc, PipeInput, std.sys.Stdio } {
+    let plan: Provider = match key { "chatgpt" => .ChatGPT, "copilot" => .Copilot, _ => return 2 }
+    let root = std.sys.Env.var_non_empty("CLAWCUT_PROJECT") ?? return 2
+    let home = account_home(root, plan, false) ?? return 1
+    if !regular(native_path(home, "openclaw.json")) { return 1 }
+    if subscription(root, plan) is .Some(account) && verify_subscription(account, std.sys.Clock.now()+12_000_000_000) {
+        let names = inventory(account) ?? []
+        if emit(std.json.encode(names)) { return 0 }
+    }
+    // Preserve sign-out when the CLI or inventory cannot be read.
+    let _ = emit("unknown")
+    1
+}
+
+// Recheck the explicit device choice before starting the host and before
+// every remote turn. A copied project cannot authorize a provider.
+priv fn approved_provider(root: str, home: str, choice: str) -> bool needs { std.sys.Fs } {
+    let file = native_path(home, "model-choice")
+    if provider_for(choice) == .Ollama || !valid_choice(choice) || !outside_project(root, file) { return false }
+    bounded_file(file, 160) == .Some(choice.clone())
+}

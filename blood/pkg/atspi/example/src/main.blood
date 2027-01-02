@@ -1,0 +1,45 @@
+namespace reader_example
+
+priv enum Action { Search { value: str }, Next }
+priv struct State { query: str = "", page: u64 = 1 }
+
+priv fn shell(s: State, mut sh: ui.app.Shell<ui.app.Main, Action>) {
+    sh.window_with(ui.app.MAIN, "Reader example", ui.app.WindowSpec.standard(480.0, 320.0))
+}
+
+priv fn screen(s: State, mut v: ui.View<Action>) {
+    v.col("pages", ui.Box { gap: 10.0 }) { mut v =>
+        v.field("search", "Search", s.query, ui.FieldSpec {}) { move value => Action.Search { value: move value } }
+        v.button("next", "Next page", .Next)
+        v.label("Page ${s.page}")
+    }
+}
+
+priv fn draw(id: ui.app.Main, s: State, mut v: ui.View<Action>) { screen(s, mut v) }
+
+priv fn update(mut s: State, move msg: Action, mut cmds: ui.Cmds<Action>) {
+    match move msg {
+        .Next => s.page += 1
+        .Search { value } => s.query = move value
+    }
+}
+
+priv fn handle(mut s: State, move msg: Action, move cmds: ui.Cmds<Action>) -> ui.Cmds<Action> {
+    update(mut s, move msg, mut cmds)
+    move cmds
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, ui.WindowHost, atspi.Native } {
+        let s = State {}
+        let r = ui.app.Runner.open<ui.app.Main, Action>()
+        defer r.close()
+        let reader = atspi.Reader.open("Reader example")
+        defer reader.close()
+        r.set_idle_wait_ms(16)
+        while r.next(mut s, shell, draw, update) {
+            reader.tick(mut r, mut s, screen, handle)
+        }
+        0
+    }
+}

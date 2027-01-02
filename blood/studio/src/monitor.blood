@@ -13,7 +13,12 @@ pub struct Cue {
 }
 
 @derive(std.Json)
-pub struct MonitorJob { serial: u64, cues: Vec<Cue> }
+pub struct MonitorJob {
+    serial: u64
+    cues: Vec<Cue>
+    @std.Json(omit_empty)
+    scrub: Option<i64> = .None
+}
 
 pub fn listen(mut s: Editor, index: u64, shared: bool) {
     let sources = if shared { s.shared } else { s.project.assets }
@@ -34,9 +39,10 @@ pub fn audio_cues(s: Editor) -> Vec<Cue> {
         if s.listen_frame < asset.frames {
             cues.push(Cue { index, shared, offset: s.listen_frame, frames: asset.frames-s.listen_frame, delay: 0, music: false })
         }
-    } else if s.playback == .Playing && !s.quiet {
+    } else if !s.quiet && (s.playback == .Playing || scrubbing(s) && s.scrub_audio) {
         let plan = clawcut.compile(preview_cut(s).clips, s.project.assets)
-        let first = preview_frame(s)
+        // One plan per gesture. The worker needs both sides of the playhead.
+        let first = if scrubbing(s) { 0i64 } else { preview_frame(s) }
         let stop = plan.duration
         if s.audition is .Playing { stop: end, .. } { stop = end }
         let ids = clawcut.source_index(s.project.assets)
@@ -57,27 +63,54 @@ pub fn audio_cues(s: Editor) -> Vec<Cue> {
 pub struct Transport {
     mode: Playback = .Paused
     serial: u64 = 0
+    scrub_sequence: u64 = 0
+    scrub_audio: bool = true
+    scrub_frame: i64 = 0
     since: u64 = 0
     first: i64 = 0
     quiet: bool = false
     audition: u64 = 0
 }
 
+// Edits, pause reviews and audio cues stay on the 30 fps project grid.
+// Only the picture advances between two editing frames. Deriving both
+// indices from one starting time avoids drift or a half-frame past a cut.
+priv fn preview_sample(s: Editor, clock: Transport, now: u64) -> i64 {
+    let frame = preview_frame(s)
+    let base = frame*PICTURES_PER_FRAME
+    if s.playback != .Playing || clock.mode != .Playing || clock.audition != audition_id(s) || now < clock.since {
+        return base
+    }
+    let elapsed = ((now-clock.since)*30*PICTURES_PER_FRAME.to_u64()/1000).to_i64()
+    if frame != clock.first+elapsed/PICTURES_PER_FRAME { return base }
+    base+elapsed%PICTURES_PER_FRAME
+}
+
 pub fn transport(mut s: Editor, mut clock: Transport, session: str, now: u64) needs { std.sys.Fs } {
     let token = audition_id(s)
-    if clock.mode != s.playback || clock.quiet != s.quiet || clock.audition != token {
+    if clock.mode != s.playback || clock.quiet != s.quiet || clock.audition != token ||
+        clock.scrub_sequence != s.scrub_sequence || scrubbing(s) && clock.scrub_audio != s.scrub_audio {
+        if clock.mode is .ScrubbingPaused | .ScrubbingPlaying { discard("$session/scrub-${clock.serial}") }
+        clock.scrub_audio = s.scrub_audio
+        clock.scrub_frame = s.frame
+        clock.scrub_sequence = s.scrub_sequence
         clock.audition = token
         clock.mode = s.playback
         clock.quiet = s.quiet
         clock.first = if s.playback == .Playing { preview_frame(s) } else { s.listen_frame }
         clock.since = now
         clock.serial += 1
-        let job = MonitorJob { serial: clock.serial, cues: audio_cues(s) }
+        let job = MonitorJob { serial: clock.serial, cues: audio_cues(s),
+            scrub: if scrubbing(s) { .Some(s.frame) } else { .None } }
         if !write("$session/monitor.json", std.json.encode(job)) {
             s.status = "Audio worker unavailable"
             s.playback = .Paused
             if token != 0 { s.audition = .Failed { audio: true } }
         }
+    } else if scrubbing(s) && s.scrub_audio && !s.quiet && clock.scrub_frame != s.frame {
+        // Replace an unread position instead of queuing movement behind a decode.
+        clock.scrub_frame = s.frame
+        let _ = write("$session/scrub-${clock.serial}", "${s.frame}")
     }
     if move take("$session/monitor-result") is .Some(raw) {
         // The last cue can fail just after reaching the end of the example.
@@ -135,4 +168,23 @@ test "preview volume is independent from the cut and audition can pause and resu
     assert audio_cues(s)[0].offset == 12 && audio_cues(s)[0].frames == 48
     act(mut s, .Library { tab: .Global })
     assert s.playback == .Paused && s.rev == 3
+}
+
+test "playback shows both pictures between editing frames and pauses on the exact playhead" {
+    provide { std.sys.MemFs } {
+        let .Some(s) = example() else { assert false; return }
+        let clock = Transport {}
+        act(mut s, .Seek { frame: 7 })
+        act(mut s, .Toggle)
+        transport(mut s, mut clock, ".", 100)
+        assert s.frame == 7 && preview_sample(s, clock, 116) == 14
+        transport(mut s, mut clock, ".", 117)
+        assert s.frame == 7 && preview_sample(s, clock, 117) == 15
+        transport(mut s, mut clock, ".", 134)
+        assert s.frame == 8 && preview_sample(s, clock, 134) == 16
+        transport(mut s, mut clock, ".", 1150)
+        assert s.frame == 38 && preview_sample(s, clock, 1150) == 77
+        act(mut s, .Toggle)
+        assert preview_sample(s, clock, 1150) == 76
+    }
 }

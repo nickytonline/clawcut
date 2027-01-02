@@ -1,0 +1,140 @@
+namespace studio
+
+test "transcript prefix stays local with a remote model selected" {
+    let .Some(s) = example() else { assert false; return }
+    s.panel = .Chat
+    s.model = "@chatgpt/gpt-5.6"
+    s.provider_tab = .ChatGPT
+    s.models = .Ready { names: [s.model.clone()] }
+    s.composer = loaded_skills([])
+    s.question.set("Transcript: shipping day")
+    assert model_ready(s)
+    assert !remote_request(s, draft_route(s))
+}
+
+test "transcript validation, disabled providers and offline mode never fall back to a model" {
+    let .Some(s) = example() else { assert false; return }
+    s.panel = .Chat
+    s.model = "@copilot/gpt-5"
+    for text in ["Transcript:  ", "Transcript: ${std.text.repeat("🎬", 61)}"] {
+        s.question.set(text)
+        assert draft_route(s) is .Transcript { valid: false }
+        assert !can_submit(s, draft_route(s))
+        ask(mut s)
+        assert s.sequence == 0 && s.chat is .Idle
+    }
+    assert valid_phrase(std.text.repeat("🎬", 60))
+    s.question.set("  TRANSCRIPT:   shipping day  ")
+    assert preview_context(s, draft_route(s)).is_none()
+    ask(mut s)
+    assert s.chat is .Idle && s.status.contains("GitHub Copilot") && s.status.contains("Allow")
+    assert s.dialogue.turns[0].result is .Some(.Failed { .. }) && !s.question.value.is_empty()
+    s.composer = .Failed
+    s.model = ""
+    ask(mut s)
+    assert s.chat is .Queued { memory: .None, .. } && local_turn(s)
+}
+
+test "transcript search checks the current cut and agent permission without granting MCP or carrying speech into chat" {
+    let .Some(s) = example() else { assert false; return }
+    s.panel = .Chat
+    s.version = "cut"
+    s.version_rev = s.rev
+    s.model = "local"
+    let clip = clawcut.Clip { id: "clip", asset: .Some("source"), start: 0, offset: 0, frames: 120, fade: .Null }
+    let src = Recording { id: "source", frames: 120, path: "unused", stamp: "", chunks: [
+        SpeechChunk { at: 0, words: [
+            TimedWord { start: 300, end: 500, text: " Shipping" },
+            TimedWord { start: 520, end: 610, text: " day" },
+            TimedWord { start: 810, end: 910, text: " shipping" },
+            TimedWord { start: 930, end: 1010, text: " day" },
+        ] }
+    ] }
+    let index = Speech { revision: "cut", sources: [src], audible: [clip] }
+    provide { std.sys.MemFs } {
+        for text in ["Transcript: shipping day", "  tRaNsCrIpT: SHIPPiNG   day  ", "Transcript: shippnig day"] {
+            s.question.set(text)
+            s.frame = 60
+            ask(mut s)
+            assert s.chat is .Queued { .. } && local_turn(s)
+            let raw = search_request(s, .Ollama, s.version, text) ?? ""
+            assert !raw.contains("project") && !raw.contains("Overview")
+            let request = std.json.decode<AgentSearch>(raw) ?? AgentSearch { op: "", revision: "", recipient: "", search: "" }
+            let answer = broker_search(index, ".", "demo", request)
+            assert !answer.contains("shipping") && answer.contains("matched")
+            assert speech_query(index, json(raw)).is_none()
+            s.chat = .Waiting { id: s.sequence, revision: s.rev, since: 0 }
+            received(mut s, s.sequence, answer)
+            assert s.chat is .Idle && s.frame == 9 && s.rev == 1 && s.question.value.is_empty()
+            assert s.dialogue.turns[s.dialogue.turns.len()-1].result is .Some(.Answer { kind: .Operation, .. })
+            assert chat_context(s, .Plain).is_none()
+            request.recipient = recipient_name(.ChatGPT)
+            assert broker_search(index, ".", "demo", request).contains("blocked")
+            request.recipient = recipient_name(.Ollama)
+            request.revision = "earlier"
+            assert broker_search(index, ".", "demo", request).contains("stale")
+        }
+    }
+}
+
+test "transcript preferences apply per folder and provider, survive restart and stop in-flight searches on revocation" {
+    let .Some(s) = example() else { assert false; return }
+    s.setup.root = "project"
+    s.connected = false
+    s.model = "@chatgpt/gpt-5"
+    s.version = "cut"
+    s.version_rev = s.rev
+    provide { std.sys.MemFs } {
+        read_access(mut s, ".", "project", false)
+        assert agent_allowed(s, .Ollama) && !agent_allowed(s, .ChatGPT)
+        act(mut s, .Setup { event: .Global })
+        change_access(mut s, .AgentProject { recipient: .ChatGPT, choice: .Allow })
+        assert !agent_allowed(s, .ChatGPT)
+        change_access(mut s, .AgentDefault { recipient: .Ollama, allow: false })
+        act(mut s, .Dismiss)
+        act(mut s, .Tool { tool: .Preferences })
+        act(mut s, .Setup { event: .Transcripts })
+        assert s.popup is .Settings { page: .Transcripts }
+        change_access(mut s, .AgentDefault { recipient: .ChatGPT, allow: true })
+        assert !agent_allowed(s, .ChatGPT)
+        change_access(mut s, .AgentProject { recipient: .ChatGPT, choice: .Allow })
+        act(mut s, .Dismiss)
+        read_access(mut s, ".", "elsewhere", false)
+        assert !agent_allowed(s, .ChatGPT) && !agent_allowed(s, .Ollama)
+        read_access(mut s, ".", "project", false)
+        assert agent_allowed(s, .ChatGPT) && !agent_allowed(s, .Copilot) && !share_speech(s)
+        s.question.set("Transcript: agenda")
+        ask(mut s)
+        assert s.chat is .Queued { .. }
+        s.chat = .Waiting { id: s.sequence, revision: s.rev, since: 0 }
+        act(mut s, .Setup { event: .Transcripts })
+        change_access(mut s, .AgentProject { recipient: .ChatGPT, choice: .Block })
+        change_access(mut s, .AgentProject { recipient: .ChatGPT, choice: .Allow })
+        act(mut s, .Dismiss)
+        assert s.chat is .Cancelling { local: true, .. }
+        received(mut s, s.sequence, r#"{"status":"matched","frame":64,"approximate":false}"#)
+        assert s.frame == 0 && s.dialogue.turns.is_empty()
+        assert write(agent_speech_file(".", .Ollama, ""), "corrupt")
+        assert !speech_allowed(read_agent_rule(".", "project", .Ollama))
+    }
+}
+
+test "transcript results reject stale or invalid responses, edits and cancellation" {
+    for scenario in ["stop", "revision", "provider", "timing", "edits", "blocked"] {
+        let .Some(s) = example() else { assert false; return }
+        s.version = "cut"
+        s.version_rev = s.rev
+        s.question.set("Transcript: Welcome")
+        ask(mut s)
+        s.chat = .Waiting { id: s.sequence, revision: s.rev, since: 0 }
+        let raw = r#"{"status":"matched","frame":42,"approximate":false}"#
+        if scenario == "stop" { cancel(mut s) }
+        if scenario == "revision" { s.rev += 1 }
+        if scenario == "provider" { s.model = "@copilot/gpt-5" }
+        if scenario == "timing" { raw = r#"{"status":"matched","frame":120,"approximate":false}"# }
+        if scenario == "edits" { raw = r#"{"status":"matched","frame":22,"approximate":false,"edits":[]}"# }
+        if scenario == "blocked" { s.agent_access.local.project = .Block }
+        received(mut s, s.sequence, raw)
+        assert s.frame == 0 && !s.question.value.is_empty() && s.review is .Idle
+    }
+}

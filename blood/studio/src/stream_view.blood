@@ -1,0 +1,110 @@
+namespace studio
+
+priv fn stream_label(index: i64) -> str {
+    if index == 0 { "Stream 1 (playback)" } else { "Stream ${index+1}" }
+}
+
+priv fn stream_focus(previous: Popup, s: Editor, mut cmds: ui.Cmds<Action>) {
+    if previous is .Streams { .. } && s.popup is .Closed {
+        let i = selected_index(s)
+        if i < s.project.cut.clips.len() {
+            let canvas = ui.Id.root().child("workspace").child("editor").child("workspace").child("desk").child("timeline").child("canvas")
+            cmds.focus(canvas.child("lanes").index(0).index(i).child("clip-$i").child("hit"))
+        }
+    }
+    let .Streams { draft } = s.popup else { return }
+    let root = ui.Id.root().child("workspace").child("streams")
+    if draft.menu is .Some(index) {
+        cmds.focus(root.child("list").child("anchor").child("options").child("item-$index"))
+    } else if !(previous is .Streams { draft: StreamDraft { menu: .None, .. } }) {
+        cmds.focus(root.child("center").child("paper").child("field").child("hit"))
+    }
+}
+
+priv fn stream_options(mut v: ui.View<Action>, s: Editor, draft: StreamDraft, index: i64, top: f32) {
+    let close = Action.Stream { event: .Close }
+    let height = 8.0+std.num.min(draft.count, 7).to_f32()*31.0
+    let y = std.num.clamp(top-31.0*std.num.min(index, 6).to_f32(), 4.0, v.height()-height-4.0)
+    v.stack("list", ui.Box { h: .Fill, style: v.style(ui.Style { overlay: true }) }) { mut v =>
+        v.key(.Escape, ui.Mods {}, close.clone())
+        v.key(.Tab, ui.Mods {}, close.clone())
+        v.key(.Tab, ui.Mods { shift: true }, close.clone())
+        v.button_box("dismiss", "Close choices", .Fill, .Fill,
+            v.style(ui.Style { bg: color(TRANSPARENT), color: color(TRANSPARENT) }), move close)
+        v.col("anchor", ui.Box { h: .Fill, align: .Center, pad: ui.Insets { top: y } }) { mut v =>
+            let style = v.style(ui.Style { bg: ink(s, WHITE), border: ink(s, OUTLINE), border_w: 1.0,
+                shadow_alpha: 0.24, shadow_blur: 12.0, shadow_dy: 4.0, radius: 7.0 })
+            v.scroll("options", ui.Box { w: fixed(379.0), h: fixed(height), pad: ui.Insets.all(4.0), style }) { mut v =>
+                for i in 0..draft.count.to_u64() {
+                    let at = i.to_i64()
+                    let st = v.style(ui.Style { bg: ink(s, if at == index { SELECTED } else { WHITE }),
+                        hover_bg: ink(s, CONTROL), radius: 4.0, font: face(12.0, 1), color: ink(s, TEXT) })
+                    let pick = Action.Stream { event: .Pick { index: at } }
+                    v.button_box("item-$at", stream_label(at), .Fill, fixed(31.0), st, pick.clone())
+                    v.on_key(.Enter, ui.Mods {}, pick.clone())
+                    v.on_key(.Space, ui.Mods {}, move pick)
+                    v.on_key(.Down, ui.Mods {}, .Stream { event: .Highlight { index: at+1 } })
+                    v.on_key(.Up, ui.Mods {}, .Stream { event: .Highlight { index: at-1 } })
+                    v.on_key(.Home, ui.Mods {}, .Stream { event: .Highlight { index: 0 } })
+                    v.on_key(.End, ui.Mods {}, .Stream { event: .Highlight { index: draft.count-1 } })
+                }
+            }
+        }
+    }
+}
+
+priv fn stream_dialog(mut v: ui.View<Action>, s: Editor, draft: StreamDraft) {
+    let batch = s.selection.len() > 1
+    let height = if batch { 235.0f32 } else { 198.0f32 }
+    let dark = dark_appearance(s)
+    let shade = v.style(ui.Style { overlay: true, bg: .Some(if dark { ui.Color.from_rgb(0x07080a, 0.62) }
+        else { ui.Color.from_rgb(0x172238, 0.35) }) })
+    v.stack("streams", ui.Box { h: .Fill, style: shade }) { mut v =>
+        if draft.menu.is_none() {
+            v.key(.Escape, ui.Mods {}, .Dismiss)
+            v.key(.Down, ui.Mods {}, .Stream { event: .Open })
+            v.key(.Up, ui.Mods {}, .Stream { event: .Open })
+            v.key(.Enter, ui.Mods {}, .Stream { event: .Submit })
+        }
+        v.col("center", ui.Box { h: .Fill, align: .Center, justify: .Center }) { mut v =>
+            let style = v.style(ui.Style { bg: color(if dark { 0x212227u32 } else { WHITE }), radius: 12.0,
+                border: ink(s, OUTLINE), border_w: 1.0, shadow_blur: 60.0, shadow_dy: 15.0, shadow_alpha: if dark { 0.53 } else { 0.2 } })
+            v.col("paper", ui.Box { w: fixed(425.0), h: fixed(height), pad: ui.Insets.all(22.0), style }) { mut v =>
+                v.describe_dialog()
+                v.row("title", ui.Box { align: .Center, h: fixed(31.0) }) { mut v =>
+                    label(mut v, s, "Extract audio", 17.0, 2)
+                    v.rect("space", ui.Box { w: .Fill })
+                    v.stack("close", ui.Box { w: fixed(31.0), h: fixed(31.0) }) { mut v =>
+                        v.row("face", ui.Box { align: .Center, justify: .Center, h: .Fill }) { mut v =>
+                            label(mut v, s, "×", 19.0, 0, DIM)
+                        }
+                        hit(mut v, "Close", .Dismiss)
+                        v.on_key(.Enter, ui.Mods {}, .Dismiss)
+                    }
+                }
+                v.rect("gap", ui.Box { h: fixed(13.0) })
+                v.row("label", ui.Box { h: fixed(19.5), align: .Center }) { mut v => label(mut v, s, "Audio stream", 13.0, 0) }
+                v.rect("before", ui.Box { h: fixed(6.0) })
+                let text = stream_label(draft.selected)
+                v.stack("field", ui.Box { h: fixed(37.0), style: paint(mut v, s, WHITE, 6.0, OUTLINE) }) { mut v =>
+                    v.row("face", ui.Box { h: .Fill, pad: ui.Insets { left: 14.0, right: 3.0 }, align: .Center }) { mut v =>
+                        label(mut v, s, text, 12.0, 0)
+                        v.rect("space", ui.Box { w: .Fill })
+                        icon(mut v, s, "ChevronDown", 13.0)
+                    }
+                    hit(mut v, "Audio stream · $text", .Stream { event: .Open })
+                    v.on_key(.Enter, ui.Mods {}, .Stream { event: .Open })
+                    v.on_key(.Space, ui.Mods {}, .Stream { event: .Open })
+                }
+                if batch {
+                    v.row("hint", ui.Box { h: fixed(37.0), pad: ui.Insets { top: 16.0 } }) { mut v =>
+                        label(mut v, s, "Clips without this stream will be skipped.", 13.0, 0, DIM)
+                    }
+                }
+                v.rect("space", ui.Box { h: .Fill })
+                button(mut v, s, "submit", "Extract audio", "", .Stream { event: .Submit }, 103.0, 32.0, "Extract audio", CONTROL, OUTLINE)
+            }
+        }
+        if draft.menu is .Some(index) { stream_options(mut v, s, draft, index, (v.height()-height)/2.0+91.5) }
+    }
+}

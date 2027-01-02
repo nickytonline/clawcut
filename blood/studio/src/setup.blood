@@ -1,0 +1,305 @@
+namespace studio
+
+@derive(Copy, Eq)
+pub enum Access { Review, Session, Always }
+
+@derive(Copy, Eq)
+pub enum SpeechChoice { Inherit, Allow, Block }
+
+@derive(Copy, Eq)
+pub struct TranscriptAccess {
+    device: bool = false
+    project: SpeechChoice = .Inherit
+}
+
+priv fn direct(s: Editor) -> bool { s.connected && s.access != .Review }
+
+priv fn share_speech(s: Editor) -> bool {
+    s.connected && speech_allowed(s.transcript_access)
+}
+
+@derive(Copy, Eq)
+pub enum Permission {
+    AgentDefault { recipient: Provider, allow: bool }
+    AgentProject { recipient: Provider, choice: SpeechChoice }
+    Control { mode: Access }
+    DeviceSpeech { allow: bool }
+    ProjectSpeech { choice: SpeechChoice }
+}
+
+// A permission is local to this device. Never load it from a project, a
+// client-supplied name, or a manifest copied into another project folder.
+priv fn speech_file(home: str, root: str) -> str {
+    std.path.join(home, "mcp-speech-${std.enc.hex_32(std.crypto.sha256(root))}")
+}
+
+priv fn read_access(mut s: Editor, home: str, root: str, launch_direct: bool) needs { std.sys.Fs } {
+    s.agent_access = AgentSpeechAccess {
+        local: read_agent_rule(home, root, .Ollama),
+        chatgpt: read_agent_rule(home, root, .ChatGPT),
+        openai: read_agent_rule(home, root, .OpenAI),
+        copilot: read_agent_rule(home, root, .Copilot),
+    }
+    if !s.connected { return }
+    let saved = std.sys.Fs.read_text(std.path.join(home, "mcp-access")) ?? ""
+    s.access = if saved == "always" { .Always } else if launch_direct { .Session } else { .Review }
+    s.transcript_access.device = (std.sys.Fs.read_text(std.path.join(home, "mcp-speech")) ?? "") == "allow"
+    let path = speech_file(home, root)
+    let choice = if std.sys.Fs.exists(path) ?? true { std.sys.Fs.read_text(path) ?? "" } else { "inherit" }
+    s.transcript_access.project = match choice { "inherit" => .Inherit, "allow" => .Allow, _ => .Block }
+}
+
+@derive(Copy, Eq)
+pub enum AgentTab { Models, Network, Skills, Files }
+
+@derive(Copy, Eq)
+pub enum McpTab { Connect, Tools, Access }
+
+@derive(Copy, Eq)
+pub enum SetupPage {
+    Logs
+    Transcripts
+    Global
+    Agent { tab: AgentTab }
+    Mcp { tab: McpTab, back: Option<AgentTab> }
+}
+
+@derive(Copy, Eq)
+pub enum ToolFilter { All, Read, Write, External }
+
+@derive(Copy, Eq)
+pub enum Snippet { Config, Prompt, Logs }
+
+@derive(Copy, Eq)
+pub enum SetupEffect {
+    Idle
+    RequestFolder { target: FolderKind }
+    PickingFolder { target: FolderKind }
+    FolderFailed { target: FolderKind }
+    Saving { change: Permission }
+    SaveFailed { change: Permission }
+    Copying { part: Snippet }
+    Copied { part: Snippet }
+    CopyFailed
+}
+
+pub struct Setup {
+    logs: LogPanel = LogPanel {}
+    links: Connections = Connections {}
+    terminal: bool = false
+    skills: SkillPage = .New
+    network: NetworkForm = NetworkForm {}
+    restrictions: Vec<str> = []
+    executable: str = ""
+    session: str = ""
+    root: str = ""
+    projects: str = ""
+    fixed_library: bool = false
+    library: str = ""
+    guide: str = ""
+    query: str = ""
+    filter: ToolFilter = .All
+    expanded: str = ""
+    effect: SetupEffect = .Idle
+}
+
+pub enum SetupAction {
+    Logs, ClearLogs
+    Log { action: LogAction }
+    Level { value: str }
+    Transcripts
+    Global
+    Folder { target: FolderKind }
+    ScrubAudio
+    Resolution { value: str }
+    Agent
+    PickModel
+    Toolbar
+    Connect
+    Permissions
+    AgentTab { tab: AgentTab }
+    Models { event: ModelAction }
+    Network { event: NetworkAction }
+    Skills { event: SkillAction }
+    Tab { tab: McpTab }
+    Back
+    Guide { name: str }
+    Copy { part: Snippet }
+    Search { text: str }
+    Filter { filter: ToolFilter }
+    Inspect { name: str }
+    Change { change: Permission }
+    Retry
+}
+
+priv fn open_setup(mut s: Editor, move event: SetupAction) {
+    if !(s.popup is .Closed) || s.storage != .Idle { return }
+    if event is .PickModel {
+        if s.panel != .Chat || !s.right || s.dialogue.page != .Conversation || !(s.chat is .Idle) { return }
+        if s.models is .Saving { .. } | .Consent { .. } || linking(link_state(s, s.provider_tab)) { return }
+        s.popup = .ModelPicker
+        if s.models is .Unchecked | .Unavailable | .UnknownAccount { refresh_models(mut s) }
+        return
+    }
+    let page: SetupPage = match event {
+        .Transcripts => .Transcripts,
+        .Global => .Global,
+        .Logs => .Logs,
+        .Agent => .Agent { tab: .Models },
+        .Toolbar => .Mcp { tab: if direct(s) { .Access } else { .Connect }, back: .None },
+        .Connect => .Mcp { tab: .Connect, back: .None },
+        .Permissions => .Mcp { tab: .Access, back: .None },
+        _ => return,
+    }
+    s.popup = .Settings { page }
+    if page is .Agent { tab: .Models } { open_models(mut s) }
+}
+
+priv fn close_setup(mut s: Editor) {
+    if log_busy(s.setup.logs) { return }
+    if !log_confirmation(s.setup.logs).is_empty() { s.setup.logs.task = .Idle; return }
+    if !(s.chat is .Web { turn } && turn.phase is .Isolation { .. }) { s.diagnostics.isolation = .Idle }
+    s.setup.logs = LogPanel {}
+    if s.models is .Saving { .. } || link_state(s, s.provider_tab) == .Removing { return }
+    if choosing_device_folder(s) || s.setup.effect is .Saving { .. } { return }
+    s.setup.links = Connections {}
+    leave_models(mut s)
+    s.setup.guide = ""
+    s.setup.network = NetworkForm {}
+    s.setup.skills = .New
+    s.setup.query = ""
+    s.setup.filter = .All
+    s.setup.expanded = ""
+    s.setup.effect = .Idle
+    s.popup = .Closed
+}
+
+// The editor owns navigation and authorization. No setup event is a wire
+// command. Global settings can change only the device transcript default.
+priv fn setup_action(mut s: Editor, page: SetupPage, move event: SetupAction) {
+    if s.models is .Saving { .. } || link_state(s, s.provider_tab) == .Removing { return }
+    if choosing_device_folder(s) || s.setup.effect is .Saving { .. } | .Copying { .. } { return }
+    if page == .Logs {
+        log_action(mut s, move event)
+        return
+    }
+    if page == .Transcripts || page == .Global {
+        let requested: Option<Permission> = match event {
+            .Change { change } => .Some(change),
+            .Retry => if s.setup.effect is .SaveFailed { change } { .Some(change) } else { .None },
+            _ => .None,
+        }
+        if requested is .Some(change) {
+            if page == .Transcripts && change is .AgentProject { .. } ||
+                page == .Global && (change is .DeviceSpeech { .. } | .AgentDefault { .. }) {
+                s.setup.effect = .Saving { change }
+            }
+            return
+        }
+        if page == .Transcripts { return }
+        if event is .Level { value } && s.diagnostics.override_level.is_empty() && levels().contains(value) {
+            s.diagnostics.level = value.clone()
+        }
+        if event is .Folder { target } && can_choose_device_folder(s, target) {
+            s.playback = .Paused
+            s.setup.effect = .RequestFolder { target }
+        }
+        if event is .ScrubAudio {
+            s.scrub_audio = !s.scrub_audio
+            s.scrub_notice = .Hidden
+        }
+        if event is .Resolution { value } {
+            if value == "1080p" || value == "1440p" || value == "4K" { s.resolution = value.clone() }
+        }
+        return
+    }
+    if page is .Agent { tab } {
+        if tab == .Models && (event is .Connect || event is .AgentTab { tab: target } && target != .Models) {
+            leave_models(mut s)
+        }
+        if event is .Connect { s.popup = .Settings { page: .Mcp { tab: .Connect, back: .Some(tab) } } }
+        if event is .AgentTab { tab: next } {
+            s.popup = .Settings { page: .Agent { tab: next } }
+            if next == .Models && next != tab { open_models(mut s) }
+            if next == .Skills && next != tab { load_skills(mut s) }
+            if next == .Network && s.setup.network.page is .New { load_network(mut s) }
+        }
+        if tab == .Models && event is .Models { event: change } { model_action(mut s, change) }
+        if tab == .Skills && event is .Skills { event: change } { skill_action(mut s, change) }
+        if tab == .Network && move event is .Network { event: change } { network_action(mut s, move change) }
+        return
+    }
+    let .Mcp { tab, back } = page else { return }
+    if event is .Back {
+        if back is .Some(ret) {
+            s.popup = .Settings { page: .Agent { tab: ret } }
+            if ret == .Models && s.model == API_CHOICE { open_models(mut s) }
+        }
+        return
+    }
+    if event is .Tab { tab: next } {
+        s.popup = .Settings { page: .Mcp { tab: next, back } }
+        return
+    }
+    if !s.connected { return }
+    match tab {
+        .Connect => {
+            if event is .Guide { name } {
+                if name.is_empty() || clients().contains(name) {
+                    s.setup.guide = name.clone()
+                    s.setup.effect = .Idle
+                }
+            }
+            if event is .Copy { part } {
+                if part != .Logs && !s.setup.guide.is_empty() && setup_available(s) { s.setup.effect = .Copying { part } }
+            }
+        }
+        .Tools => {
+            if event is .Inspect { name } {
+                if matching_tools(s.setup.query, s.setup.filter).contains(name) {
+                    s.setup.expanded = if name == s.setup.expanded { "" } else { name.clone() }
+                }
+            }
+            if event is .Filter { filter } { s.setup.filter = filter }
+            if move event is .Search { text } { s.setup.query = move text }
+        }
+        .Access => {
+            if event is .Change { change } && !(change is .AgentDefault { .. } | .AgentProject { .. }) {
+                s.setup.effect = .Saving { change }
+            }
+            if event is .Retry && s.setup.effect is .SaveFailed { change } {
+                s.setup.effect = .Saving { change }
+            }
+        }
+    }
+}
+
+// Run before the next client request. Grants require a successful write.
+// Revoking an existing grant takes effect here even on a read-only device.
+priv fn save_access(mut s: Editor, home: str) needs { std.sys.Fs } {
+    let .Saving { change } = s.setup.effect else { return }
+    let ok = match change {
+        .AgentDefault { recipient, .. } => save_agent_rule(mut s, home, recipient, change),
+        .AgentProject { recipient, .. } => save_agent_rule(mut s, home, recipient, change),
+        .Control { mode } => {
+            let saved = write(std.path.join(home, "mcp-access"), if mode == .Always { "always" } else { "review" })
+            if saved { s.access = mode }
+            else if mode != .Always { s.access = .Review }
+            saved
+        }
+        .DeviceSpeech { allow } => {
+            let saved = write(std.path.join(home, "mcp-speech"), if allow { "allow" } else { "block" })
+            if saved || !allow { s.transcript_access.device = allow }
+            saved
+        }
+        .ProjectSpeech { choice } => {
+            let text = match choice { .Allow => "allow", .Block => "block", .Inherit => "inherit" }
+            let saved = write(speech_file(home, s.setup.root), text)
+            if saved || choice == .Block || choice == .Inherit && !s.transcript_access.device {
+                s.transcript_access.project = choice
+            }
+            saved
+        }
+    }
+    s.setup.effect = if ok { .Idle } else { .SaveFailed { change } }
+}

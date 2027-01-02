@@ -1,0 +1,161 @@
+namespace studio
+
+// A press selects and seeks. Only crossing the drag threshold can produce a
+// drop. Keep the original geometry until release, even on a zoomed timeline.
+@derive(Copy)
+pub struct ClipPress {
+    index: u64, revision: i64
+    x: f32, y: f32, width: f32
+    start: i64, span: i64
+}
+
+@derive(Copy)
+pub struct ClipDrop {
+    lane: u64, frame: i64
+    order: i64 = -1
+}
+
+pub enum ClipMoveEvent {
+    Press { index: u64, x: f32, y: f32, width: f32 }
+    Pointer { index: u64, x: f32, y: f32, lane: u64, release: bool }
+    Step { index: u64, delta: i64 }
+    Cancel
+}
+
+priv fn lane_start(sizes: LaneSizes, lane: u64) -> f32 {
+    if lane == 0 { return 0.0 }
+    sizes.video+sizes.audio*(lane-1).to_f32()-(if !sizes.linked && lane > 1 { sizes.audio } else { 0.0 })
+}
+
+priv fn drop_lane(sizes: LaneSizes, y: f32) -> u64 {
+    if y < 0.0 || !std.f32.is_finite(y) { return 4 }
+    if y < sizes.video { return 0 }
+    for i in 1..4 {
+        if i == 1 && !sizes.linked { continue }
+        if y < lane_start(sizes, i)+sizes.audio { return i }
+    }
+    4
+}
+
+priv fn clip_pointer(index: u64, from: i64, frames: i64, offset: f32, width: f32, lane: u64, sizes: LaneSizes,
+    captured: bool, move e: ui.InputEvent) -> ui.Reply<Action> {
+    let x = offset+e.x
+    let y = lane_start(sizes, lane)+5.0+e.y
+    if e.kind is .Down { button: .Left, clicks: 1 } && !e.mods.shift && !e.mods.cmd && !e.mods.ctrl {
+        return .Send(.ClipMove { event: .Press { index, x, y, width } })
+    }
+    if captured {
+        if e.kind is .Cancel { return .Send(.ClipMove { event: .Cancel }) }
+        if e.kind is .Move | .Up { button: .Left } {
+            return .Send(.ClipMove { event: .Pointer { index, x, y, lane: drop_lane(sizes, y), release: e.kind is .Up { .. } } })
+        }
+    }
+    context_event(.Clip { index }, from, frames, move e)
+}
+
+priv fn picture_order(clips: Vec<clawcut.Clip>, target: str) -> i64 {
+    let order = 0i64
+    for c in clips {
+        if c.id == target { return order }
+        if c.track == "video" { order += 1 }
+    }
+    -1
+}
+
+priv fn move_target(s: Editor, press: ClipPress, lane: u64, x: f32) -> Option<ClipDrop> {
+    if lane > 3 || x < 0.0 || x > press.width || !std.f32.is_finite(x) { return .None }
+    let clips = s.project.cut.clips
+    let c = clips[press.index]
+    let plan = clawcut.plan(clips, s.project.assets)
+    let f = press.start+std.f32.round(x*press.span.to_f32()/press.width).to_i64()
+    let frame = snapped(s, plan.starts, f, press.span, press.width)
+    if c.track != "video" && c.linkedTo.is_none() {
+        if lane == 0 { return .None }
+        return .Some(ClipDrop { lane, frame })
+    }
+    if lane != 0 && !(lane == 1 && c.linkedTo.is_some()) { return .None }
+    let id = c.linkedTo ?? c.id.clone()
+    let order = 0i64
+    let boundary = 0i64
+    for i in 0..clips.len() {
+        let other = clips[i]
+        if other.track != "video" || other.id == id { continue }
+        // The midpoint belongs to the earlier slot, as in Electron.
+        if 2*(frame-plan.starts[i]) <= other.frames { break }
+        order += 1
+        boundary = plan.starts[i]+other.frames
+    }
+    if order == picture_order(clips, id) { return .None }
+    .Some(ClipDrop { lane, frame: boundary, order })
+}
+
+priv fn commit_move(mut s: Editor, index: u64, target: ClipDrop) {
+    let c = s.project.cut.clips[index]
+    if target.order >= 0 {
+        let id = c.linkedTo ?? c.id.clone()
+        let .Some(edit) = operation("move") else { return }
+        edit.id = .Some(id.clone())
+        edit.index = .Some(target.order)
+        let error = apply(mut s, move edit)
+        if !error.is_empty() { s.status = error; return }
+    } else {
+        let tracks: Vec<str> = ["video", "clipAudio", "voice", "music"]
+        if target.lane == 0 || target.lane >= tracks.len() || c.track == "video" || c.linkedTo.is_some() { return }
+        let track = tracks[target.lane]
+        if track == c.track && target.frame == c.start { return }
+        let cut = s.project.cut.clone()
+        cut.clips[index].start = target.frame
+        cut.clips[index].track = track.clone()
+        let errors = clawcut.validate(cut, s.project.assets)
+        if !errors.is_empty() { s.status = errors[0].clone(); return }
+        remember(mut s)
+        changed(mut s, move cut, "Moved audio")
+    }
+    s.status = "Moved clip"
+}
+
+priv fn move_clip(mut s: Editor, event: ClipMoveEvent) {
+    if event is .Cancel { s.workspace.resize = .Idle; return }
+    if s.workspace.resize is .Idle {
+        if !(s.popup is .Closed) || s.storage != .Idle { return }
+        if event is .Step { index, delta } {
+            if index >= s.project.cut.clips.len() || (delta != -1 && delta != 1) { return }
+            let c = s.project.cut.clips[index]
+            let lane: u64 = match c.track { "clipAudio" => 1, "voice" => 2, "music" => 3, _ => 0 }
+            let target = if lane == 0 || c.linkedTo.is_some() {
+                let order = picture_order(s.project.cut.clips, c.linkedTo ?? c.id.clone())+delta
+                let count = s.project.cut.clips.filter { clip => clip.track == "video" }.len()
+                if order < 0 || order.to_u64() >= count { return }
+                ClipDrop { lane, frame: 0, order }
+            } else { ClipDrop { lane, frame: std.num.max(0, c.start+delta) } }
+            position(mut s, index, -1)
+            commit_move(mut s, index, target)
+            return
+        }
+        let .Press { index, x, y, width } = event else { return }
+        if index >= s.project.cut.clips.len() || !std.f32.is_finite(width) || width <= 0.0 ||
+            !std.f32.is_finite(x) || !std.f32.is_finite(y) { return }
+        let plan = clawcut.plan(s.project.cut.clips, s.project.assets)
+        let TimelineRange { start, span, .. } = timeline_range(s, plan)
+        let offset = std.num.clamp(std.f32.round(x*span.to_f32()/width).to_i64(), 0, span-1)
+        position(mut s, index, start+offset)
+        s.workspace.resize = .Pressed { press: ClipPress { index, revision: s.rev, x, y, width, start, span } }
+        return
+    }
+    let .Pointer { index, x, y, lane, release } = event else { return }
+    let press = match s.workspace.resize { .Pressed { press } => press, .Moving { press, .. } => press, _ => return }
+    if press.index != index { return }
+    if press.revision != s.rev || index != selected_index(s) || !std.f32.is_finite(x) || !std.f32.is_finite(y) {
+        s.workspace.resize = .Idle
+        return
+    }
+    if s.workspace.resize is .Pressed { .. } && (x-press.x).abs() < 4.0 && (y-press.y).abs() < 4.0 {
+        if release { s.workspace.resize = .Idle }
+        return
+    }
+    let target = move_target(s, press, lane, x)
+    if release {
+        s.workspace.resize = .Idle
+        if target is .Some(drop) { commit_move(mut s, index, drop) }
+    } else { s.workspace.resize = .Moving { press, dx: x-press.x, dy: y-press.y, target } }
+}

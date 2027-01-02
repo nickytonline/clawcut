@@ -3,12 +3,19 @@ Package {
     src: "src"
     entry: "studio.main"
     ffi: Ffi {
-        symbols: ["poll", "GetStdHandle", "PeekNamedPipe", "clawcut_window_identity"]
-        macos: Link { c_sources: ["identity.m"], c_flags: ["-fobjc-arc"], frameworks: ["AppKit"] }
+        symbols: ["poll", "pipe", "fcntl", "GetStdHandle", "PeekNamedPipe", "clawcut_window_identity", "clawcut_system_dark", "clawcut_off_host",
+            "clawcut_menu_install", "clawcut_menu_add", "clawcut_menu_attach",
+            "clawcut_menu_enable", "clawcut_menu_take", "clawcut_menu_remove"]
+        common: Link { c_sources: ["interfaces.c"] }
+        windows: Link { c_sources: ["menu_win.c"], libs: ["iphlpapi", "ws2_32", "comctl32", "user32"] }
+        macos: Link { c_sources: ["identity.m", "menu.m"], c_flags: ["-fobjc-arc"], frameworks: ["AppKit"] }
     }
     deps: [
+        Dep { name: "atspi", source: .Path { path: "../pkg/atspi" }, allow_ffi: true }
         Dep { name: "clawcut", source: .Path { path: ".." }, caps: [], allow_ffi: true }
+        Dep { name: "regex", source: .Blood, caps: [] }
         Dep { name: "ui", source: .Blood, allow_ffi: true, allow_callbacks: ["blood_ui_live_relayout_cb"] }
+        Dep { name: "ui.tokens", source: .Blood, caps: [] }
         Dep { name: "ui.app", source: .Blood, allow_ffi: true }
     ]
 }

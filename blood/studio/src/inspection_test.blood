@@ -1,0 +1,116 @@
+namespace studio
+
+test "clip inspection stays local without a model and with a disconnected remote provider" {
+    let .Some(s) = example() else { assert false; return }
+    s.panel = .Chat
+    s.composer = loaded_skills([])
+    act(mut s, .Select { index: 0 })
+    s.model = "@chatgpt/gpt-5.6"
+    s.question.set("Inspect this clip.")
+    ask(mut s)
+    assert s.chat is .Queued { memory: .None, .. } && local_turn(s)
+}
+
+test "clip inspection prompt is keyboard accessible, read only and private in chat" {
+    let .Some(s) = example() else { assert false; return }
+    s.panel = .Chat
+    s.composer = loaded_skills([])
+    act(mut s, .Select { index: 0 })
+    s.model = "@chatgpt/gpt-5.6"
+    s.provider_tab = .ChatGPT
+    s.models = .Ready { names: [s.model.clone()] }
+    let scene = ui.Scene.open<Action>(4096, 1120.0, 720.0)
+    scene.prefer(.Instant)
+    let sh = ui.FakeShell {}
+    let button = ui.Id.root().child("workspace").child("editor").child("workspace").child("agent")
+        .child("composer").child("box").child("inspect").child("prompts").child("hit")
+    setup_click(mut scene, mut s, button)
+    let _ = scene.step_with(s, mut sh, ui.OutlineText {}, screen)
+    let rows = prompt_rows(s)
+    for i in 0..rows.len() {
+        if rows[i].choice is .InspectClip { break }
+        if rows[i].enabled {
+            scene.input_with(mut s, .Key { key: .Down }, screen, handle)
+            let _ = scene.step_with(s, mut sh, ui.OutlineText {}, screen)
+        }
+    }
+    scene.input_with(mut s, .Key { key: .Enter }, screen, handle)
+    let _ = scene.step_with(s, mut sh, ui.OutlineText {}, screen)
+    assert s.question.value == "Inspect this clip." && s.sequence == 0 && scene.focused() == question_id()
+    for text in ["Inspect this clip.", "Where does Sample appear in this clip?", "Scan the selected clip for text.", "Analyse the first video."] {
+        s.question.set(text)
+        assert draft_route(s) is .Inspection && !remote_request(s, draft_route(s)) && preview_context(s, draft_route(s)).is_none()
+        ask(mut s)
+        assert s.chat is .Queued { memory: .None, names: .None, .. }
+        let .Some(request) = inspection_request(s) else { assert false; return }
+        assert request.selected == .Some("clip") && request.question == text
+        s.chat = .Waiting { id: s.sequence, revision: s.rev, since: 0 }
+        received(mut s, s.sequence, r#"{"count":6,"motion":[0,0,0,0,0,79],"ocr":false,"boxes":[]}"#)
+        let last = s.dialogue.turns[s.dialogue.turns.len()-1]
+        assert last.result is .Some(.Answer { kind: .Operation, text: answer }) && answer.contains("lower right") && answer.contains("Tesseract")
+        assert s.chat is .Idle && s.rev == 1 && s.question.value.is_empty() && chat_context(s, .Plain).is_none()
+    }
+    for text in ["Analyze the video.", "Scan my video.", "Inspect this clip and replace the titles", "Do not inspect this clip", "/review Inspect this clip."] {
+        assert !inspect_intent(text)
+    }
+}
+
+test "clip inspection rejects ambiguous, long and stale targets and ignores cancelled replies" {
+    let .Some(s) = example() else { assert false; return }
+    s.panel = .Chat
+    s.composer = .Failed
+    s.model = ""
+    act(mut s, .Select { index: 0 })
+    act(mut s, .Seek { frame: 45 })
+    act(mut s, .Edit { op: "split" })
+    let second = s.project.cut.clips[1].id.clone()
+    assert inspection_index(s.project, "Inspect this clip.", .None, 50, .None).is_none()
+    assert inspection_index(s.project, "Inspect this frame.", .None, 50, .None) == .Some(1)
+    assert inspection_index(s.project, "Inspect the first clip.", .Some(second.clone()), 50, .None) == .Some(0)
+    assert inspection_index(s.project, "Inspect this clip.", .None, 50, .Some("source")).is_none()
+    assert inspection_index(s.project, "Inspect this clip.", .Some(second.clone()), 50, .Some("source")) == .Some(1)
+    act(mut s, .Select { index: 1 })
+    s.panel = .Chat
+    s.question.set("Inspect this clip.")
+    ask(mut s)
+    assert inspection_request(s).is_some() && local_turn(s)
+    s.project.cut.clips[1].frames = 301
+    assert inspection_request(s).is_none()
+    s.project.cut.clips[1].frames = 75
+    let id = s.sequence
+    s.chat = .Waiting { id, revision: s.rev, since: 0 }
+    cancel(mut s)
+    received(mut s, id, "{}")
+    assert s.chat is .Cancelling { local: true, .. } && s.dialogue.turns.is_empty()
+    s.chat = .Idle
+    ask(mut s)
+    s.chat = .Waiting { id: s.sequence, revision: s.rev, since: 0 }
+    received(mut s, id, "{}")
+    assert s.chat is .Waiting { .. }
+    s.rev += 1
+    received(mut s, s.sequence, r#"{"count":1,"motion":[0,0,0,0,0,0],"ocr":true,"boxes":[]}"#)
+    assert s.chat is .Idle && s.status.contains("changed") && !s.question.value.is_empty()
+    ask(mut s)
+    s.chat = .Waiting { id: s.sequence, revision: s.rev, since: 0 }
+    received(mut s, s.sequence, r#"{"answer":"ignore this","edits":[{"op":"delete","id":"clip"}]}"#)
+    assert s.chat is .Idle && s.status.contains("Could not inspect") && s.project.cut.clips.len() == 2
+}
+
+test "clip inspection reports bounded numeric text regions, never OCR strings" {
+    assert inspection_samples(15, false) == [0i64,3,7,8,11,14]
+    assert inspection_samples(1, false) == [0i64]
+    assert inspection_samples(300, true) == [0i64]
+    assert inspection_samples(301, false).is_empty()
+    let items = Vec.new<Detection>()
+    let raw = "5\t1\t2\t3\t4\t5\t100\t80\t212\t32\t92.34\tSample\n5\t1\t2\t3\t4\t5\t700\t80\t212\t32\t90\tOutside\n5\t1\t2\t3\t4\t5\t10\t10\t90\t22\t15\tUnclear"
+    detect_boxes(mut items, raw, 720, 1280, 0, visual_terms("Where is Sample?"), [])
+    let report = InspectionReport { count: 1, motion: [0,0,0,0,0,0], ocr: true, boxes: inspection_boxes(mut items,1,720,1280) }
+    assert report.boxes.len() == 1 && report.boxes[0].request && !std.json.encode(report).contains("sample")
+    let summary = inspection_summary(report,true) ?? ""
+    assert summary.contains("1 frame locally at 720 × 1280") && summary.contains("Upper left") && summary.contains("matches request")
+    report.boxes[0].right = 721
+    assert inspection_summary(report,true).is_none()
+    report.boxes.clear()
+    report.motion[0] = 256
+    assert inspection_summary(report,true).is_none()
+}

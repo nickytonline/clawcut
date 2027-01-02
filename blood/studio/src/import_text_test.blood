@@ -1,0 +1,257 @@
+namespace studio
+
+test "Timestamped transcript is available from the background transcript without a model" {
+    let .Some(s) = example() else { assert false; return }
+    let scene = ui.Scene.open<Action>(4096, 1050.0, 700.0)
+    scene.prefer(.Instant)
+    let sh = ui.FakeShell {}
+    setup_click(mut scene, mut s, transcript_trigger())
+    let _ = scene.step_with(s, mut sh, ui.OutlineText {}, screen)
+    let load = transcript_paper().child("heading").child("import").child("hit")
+    assert scene.rect_of(load).is_some()
+    setup_click(mut scene, mut s, load)
+    let _ = scene.step_with(s, mut sh, ui.OutlineText {}, screen)
+    assert scene.focused() == transcript_paper().child("entry").child("text")
+    assert private_surface(s.popup) && s.past.is_empty()
+    scene.input_with(mut s, .Key { key: .Escape }, screen, handle)
+    assert s.popup is .Closed && s.frame == 0 && s.past.is_empty()
+}
+
+priv fn open_text(mut s: Editor) {
+    act(mut s, .Tool { tool: .Speech })
+    act(mut s, .Transcript { event: .Import })
+}
+
+test "Timestamped transcript accepts a pasted UTF-8 signature, tabs and CRLF without leaking the draft" {
+    let .Some(s) = example() else { assert false; return }
+    let scene = ui.Scene.open<Action>(4096, 1050.0, 700.0)
+    scene.prefer(.Instant)
+    let sh = ui.FakeShell {}
+    setup_click(mut scene, mut s, transcript_trigger())
+    setup_click(mut scene, mut s, transcript_paper().child("heading").child("import").child("hit"))
+    let _ = scene.step_with(s, mut sh, ui.OutlineText {}, screen)
+    let mods = ui.Mods { cmd: true }
+    scene.clipboard = "\u{feff}0\tCafé 🎬\r\n1.25\tSecond\tline"
+    scene.input_with(mut s, .Key { key: .Char { ch: 118 }, mods }, screen, handle)
+    assert s.notes.form.body.paste.is_some()
+    act(mut s, .Note { id: NEW_PHRASES, event: .Save })
+    assert s.past.is_empty()
+    paste_into_note(mut s.notes.form.body, scene.clipboard, mut s.status)
+    assert !state(s).contains("Café") && s.notes.form.body.field.value.contains("\n")
+    scene.invalidate()
+    let _ = scene.step_with(s, mut sh, ui.OutlineText {}, screen)
+    scene.input_with(mut s, .Key { key: .Enter, mods }, screen, handle)
+    assert s.popup is .Closed && s.project.cut.markers.len() == 2
+    assert s.project.cut.markers[0].text == "Café 🎬"
+    assert s.project.cut.markers[1].text == "Second line" && s.project.cut.markers[1].at == 38
+    assert s.past.len() == 1
+}
+
+test "Timestamped transcript normalizes whitespace, rounds seconds and adds a single undo entry" {
+    let .Some(s) = example() else { assert false; return }
+    s.project.cut.markers = [clawcut.Marker { id: "native-1-a", text: "Opening", at: 2, kind: "beat" }]
+    s.question.set("Private question")
+    s.frame = 27
+    s.left = false
+    s.selection = ["clip"]
+    open_text(mut s)
+    let scene = ui.Scene.open<Action>(4096, 1050.0, 700.0)
+    scene.prefer(.Instant)
+    let paper = transcript_paper()
+    enter_note(mut s, "  0   Welcome  🎬\r\n1.25   Open   the   dashboard\n.05  Back\n  ")
+    act(mut s, .Note { id: NEW_BEAT, event: .Save })
+    assert s.rev == 1 && s.project.cut.markers.len() == 1
+    setup_click(mut scene, mut s, paper.child("actions").child("add").child("hit"))
+    assert s.popup is .Closed && s.tab == .Notes && s.left && s.frame == 27
+    let marks = s.project.cut.markers
+    assert marks.len() == 4 && marks[0].kind == "beat" && marks[1].id != marks[0].id
+    assert marks[1].at == 0 && marks[1].kind == "phrase" && marks[1].text == "Welcome 🎬"
+    assert marks[2].at == 38 && marks[2].text == "Open the dashboard" && marks[3].at == 2
+    assert s.selection == ["clip"] && s.question.value == "Private question" && s.past.len() == 1
+    assert !s.captions.cues.is_empty()
+    act(mut s, .Undo)
+    assert s.project.cut.markers.len() == 1 && s.captions.cues.is_empty()
+    act(mut s, .Redo)
+    assert s.project.cut.markers.len() == 4 && s.project.cut.markers[2].at == 38
+}
+
+test "Timestamped transcript navigates a large draft, edits the last line and copies the full selection" {
+    let .Some(s) = example() else { assert false; return }
+    let scene = ui.Scene.open<Action>(4096, 1050.0, 700.0)
+    scene.prefer(.Instant)
+    let sh = ui.FakeShell {}
+    setup_click(mut scene, mut s, transcript_trigger())
+    setup_click(mut scene, mut s, transcript_paper().child("heading").child("import").child("hit"))
+    let prefix = std.text.repeat("0 🎬 Dashboard\n", 800)
+    let text = "${prefix}2 First\n3 Second"
+    set_question(mut s.notes.form.body.field, text)
+    scene.invalidate()
+    let _ = scene.step_with(s, mut sh, ui.OutlineText {}, screen)
+    let entry = transcript_paper().child("entry")
+    let .Some(box) = scene.rect_of(entry) else { assert false; return }
+    scene.input_with(mut s, .Wheel { x: box.x+19.0, y: box.y+55.0, dy: -126.0 }, screen, handle)
+    let _ = scene.step_with(s, mut sh, ui.OutlineText {}, screen)
+    assert s.notes.form.body.viewport is .Reading { first, .. } && first > 8000
+    assert s.notes.form.body.field.selection.caret == text.len()
+    scene.input_with(mut s, .Key { key: .Up }, screen, handle)
+    let _ = scene.step_with(s, mut sh, ui.OutlineText {}, screen)
+    assert s.notes.form.body.field.selection.caret == prefix.len()+7
+    scene.input_with(mut s, .Key { key: .Backspace }, screen, handle)
+    let _ = scene.step_with(s, mut sh, ui.OutlineText {}, screen)
+    assert s.notes.form.body.field.value == "${prefix}2 Firs\n3 Second"
+    let mods = ui.Mods { cmd: true }
+    scene.input_with(mut s, .Key { key: .End, mods }, screen, handle)
+    let _ = scene.step_with(s, mut sh, ui.OutlineText {}, screen)
+    assert s.notes.form.body.field.selection.caret == text.len()-1
+    scene.input_with(mut s, .Key { key: .Left, mods: ui.Mods { shift: true } }, screen, handle)
+    let _ = scene.step_with(s, mut sh, ui.OutlineText {}, screen)
+    assert s.notes.form.body.field.selected() == "d"
+    scene.input_with(mut s, .Key { key: .Char { ch: 97 }, mods }, screen, handle)
+    let _ = scene.step_with(s, mut sh, ui.OutlineText {}, screen)
+    assert s.notes.form.body.field.selected() == s.notes.form.body.field.value
+    scene.input_with(mut s, .Key { key: .Char { ch: 99 }, mods }, screen, handle)
+    assert scene.clipboard == s.notes.form.body.field.value
+    scene.clipboard = "0 Replacement"
+    scene.input_with(mut s, .Key { key: .Char { ch: 118 }, mods }, screen, handle)
+    paste_into_note(mut s.notes.form.body, scene.clipboard, mut s.status)
+    assert s.notes.form.body.field.value == "0 Replacement"
+    scene.invalidate()
+    let _ = scene.step_with(s, mut sh, ui.OutlineText {}, screen)
+    scene.input_with(mut s, .Key { key: .Char { ch: 122 }, mods }, screen, handle)
+    let _ = scene.step_with(s, mut sh, ui.OutlineText {}, screen)
+    assert s.notes.form.body.field.value == "${prefix}2 Firs\n3 Second"
+    scene.input_with(mut s, .Key { key: .Char { ch: 122 }, mods: ui.Mods { cmd: true, shift: true } }, screen, handle)
+    assert s.notes.form.body.field.value == "0 Replacement"
+    assert s.rev == 1 && s.past.is_empty() && s.frame == 0
+}
+
+test "Timestamped transcript keeps a long unbroken line editable through composition and cancellation" {
+    let .Some(s) = example() else { assert false; return }
+    let scene = ui.Scene.open<Action>(4096, 1050.0, 700.0)
+    scene.prefer(.Instant)
+    let sh = ui.FakeShell {}
+    setup_click(mut scene, mut s, transcript_trigger())
+    setup_click(mut scene, mut s, transcript_paper().child("heading").child("import").child("hit"))
+    let prefix = std.text.repeat("é", 12000)
+    let text = "0 ${prefix}🎬"
+    set_question(mut s.notes.form.body.field, text)
+    scene.invalidate()
+    let _ = scene.step_with(s, mut sh, ui.OutlineText {}, screen)
+    scene.input_with(mut s, .Key { key: .Left, mods: ui.Mods { shift: true } }, screen, handle)
+    let _ = scene.step_with(s, mut sh, ui.OutlineText {}, screen)
+    assert s.notes.form.body.field.selected() == "🎬"
+    scene.input_with(mut s, .Preedit { text: "仮", cursor_start: 3, cursor_end: 3 }, screen, handle)
+    let _ = scene.step_with(s, mut sh, ui.OutlineText {}, screen)
+    assert s.notes.form.body.field.value == text
+    scene.input_with(mut s, .Preedit { text: "", cursor_start: 0, cursor_end: 0 }, screen, handle)
+    scene.input_with(mut s, .Commit { text: "漢", composed: true }, screen, handle)
+    let _ = scene.step_with(s, mut sh, ui.OutlineText {}, screen)
+    assert s.notes.form.body.field.value == "0 ${prefix}漢"
+    scene.input_with(mut s, .Key { key: .Home, mods: ui.Mods { cmd: true } }, screen, handle)
+    let _ = scene.step_with(s, mut sh, ui.OutlineText {}, screen)
+    assert s.notes.form.body.field.selection.caret == 0
+    scene.input_with(mut s, .Key { key: .Down }, screen, handle)
+    let _ = scene.step_with(s, mut sh, ui.OutlineText {}, screen)
+    assert s.notes.form.body.field.selection.caret == 2
+    scene.input_with(mut s, .Key { key: .Down }, screen, handle)
+    let _ = scene.step_with(s, mut sh, ui.OutlineText {}, screen)
+    assert s.notes.form.body.field.selection.caret > 2 && s.notes.form.body.field.selection.caret < 300
+    scene.input_with(mut s, .Key { key: .Escape }, screen, handle)
+    assert s.popup is .Closed && s.notes.form.body.field.value.is_empty() && s.past.is_empty()
+}
+
+test "Timestamped transcript can undo replacing a draft larger than the native history budget" {
+    let .Some(s) = example() else { assert false; return }
+    open_text(mut s)
+    let text = std.text.repeat("0 ${std.text.repeat("a", 400)}\n", 3000)
+    set_question(mut s.notes.form.body.field, text)
+    s.notes.form.body.field.select_all()
+    enter_note(mut s, "1 Replacement")
+    assert s.notes.form.body.field.value == "1 Replacement"
+    for op in [ui.FieldOperation.Undo, .Redo, .Undo] {
+        let change = ui.FieldChange { operation: op, selection: s.notes.form.body.field.selection }
+        act(mut s, .Note { id: NEW_PHRASES, event: .Edit { change: move change } })
+        if op is .Redo { assert s.notes.form.body.field.value == "1 Replacement" }
+        else { assert s.notes.form.body.field.selected().len() == text.len() }
+    }
+    assert s.past.is_empty() && s.rev == 1
+}
+
+test "Timestamped transcript rejects invalid lines, excessive counts and overlong phrases atomically" {
+    let .Some(s) = example() else { assert false; return }
+    let text = std.text.repeat("🎬", 250)
+    for bad in ["1.2", "-1 negative", "21601 late", "not-a-time Welcome", "NaN no", "Infinity no", "\n2 gap", "0 ${text}a"] {
+        open_text(mut s)
+        let input = "0 First\n$bad"
+        enter_note(mut s, input)
+        act(mut s, .Note { id: NEW_PHRASES, event: .Save })
+        assert s.text_import is .Error { .. } && s.notes.form.body.field.value == input
+        assert s.project.cut.markers.is_empty() && s.past.is_empty() && s.frame == 0
+        act(mut s, .Dismiss)
+    }
+    open_text(mut s)
+    let large = std.text.repeat("1 start\n", 4999)
+    enter_note(mut s, "${large}2 more\n21600 $text")
+    act(mut s, .Note { id: NEW_PHRASES, event: .Save })
+    assert s.text_import is .Error { .. } && s.project.cut.markers.is_empty()
+    s.notes.form.body.field.select_all()
+    enter_note(mut s, "${large}21600 $text")
+    act(mut s, .Note { id: NEW_PHRASES, event: .Save })
+    assert s.project.cut.markers.len() == 5000 && s.project.cut.markers[4999].at == 648000
+    assert s.past.len() == 1
+}
+
+test "Timestamped transcript picker rejects late, cancelled and failed replies and protects the draft" {
+    let .Some(s) = example() else { assert false; return }
+    let scene = ui.Scene.open<Action>(4096, 1050.0, 700.0)
+    scene.prefer(.Instant)
+    let load = transcript_paper().child("file").child("load").child("hit")
+    act(mut s, .Transcript { event: .Load })
+    assert !loading_text(s.text_import)
+    open_text(mut s)
+    enter_note(mut s, "1 Draft")
+    setup_click(mut scene, mut s, load)
+    provide { std.sys.MemFs } {
+        assert text_import_io(mut s, ".")
+        let id = s.sequence
+        act(mut s, .Note { id: NEW_PHRASES, event: .Save })
+        assert s.popup is .Tool { tool: .Phrases } && s.past.is_empty()
+        assert write("./text-picked", "{\"id\":$id,\"cancelled\":true}")
+        assert text_import_io(mut s, ".") && s.notes.form.body.field.value == "1 Draft"
+        act(mut s, .Transcript { event: .Load })
+        assert text_import_io(mut s, ".")
+        assert write("./text-picked", "{\"id\":${s.sequence},\"text\":\"\"}")
+        assert text_import_io(mut s, ".") && s.notes.form.body.field.value.is_empty()
+        act(mut s, .Transcript { event: .Load })
+        assert text_import_io(mut s, ".")
+        act(mut s, .Dismiss)
+        assert s.popup is .Closed
+        open_text(mut s)
+        enter_note(mut s, "2 New draft")
+        act(mut s, .Transcript { event: .Load })
+        assert text_import_io(mut s, ".")
+        assert write("./text-picked", "{\"id\":${s.sequence-1},\"text\":\"1 Late\"}")
+        assert !text_import_io(mut s, ".") && s.notes.form.body.field.value == "2 New draft"
+        assert write("./text-picked", "{\"id\":${s.sequence},\"text\":null}")
+        assert text_import_io(mut s, ".") && s.text_import is .Error { .. }
+        assert s.notes.form.body.field.value == "2 New draft"
+        act(mut s, .Transcript { event: .Load })
+        assert text_import_io(mut s, ".")
+        s.diagnostics.now += 245000
+        assert text_import_io(mut s, ".") && s.text_import is .Error { .. }
+        act(mut s, .Transcript { event: .Load })
+        assert text_import_io(mut s, ".")
+        assert write("./text-picked", "{\"id\":${s.sequence},\"text\":\"0 Loaded\\r\\n1 Second\"}")
+        assert text_import_io(mut s, ".") && s.notes.form.body.field.value == "0 Loaded\n1 Second"
+        assert !state(s).contains("Loaded") && s.past.is_empty()
+        act(mut s, .Transcript { event: .Load })
+        assert text_import_io(mut s, ".")
+        s.rev += 1
+        assert text_import_io(mut s, ".") && s.text_import is .Error { .. }
+        act(mut s, .Transcript { event: .Load })
+        act(mut s, .WorkerStopped)
+        assert text_import_io(mut s, ".") && s.text_import is .Error { .. }
+        act(mut s, .Dismiss)
+        assert s.notes.form.body.field.value.is_empty() && s.project.cut.markers.is_empty()
+    }
+}

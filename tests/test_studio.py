@@ -1,5 +1,7 @@
 """File and rendering boundaries for the Blood window, without a display."""
 import json
+from contextlib import redirect_stdout
+from io import StringIO
 from pathlib import Path
 import subprocess
 import sys
@@ -24,11 +26,10 @@ class TestStudio(unittest.TestCase):
         self.source = self.base/"Sample.png"
         Image.new("RGB", (320, 180), "#339955").save(self.source)
 
+    @unittest.skipUnless(sys.platform == "darwin", "macOS Dock")
     def test_mac_window_uses_the_electron_dock_icon(self):
         icon = Path(__file__).resolve().parents[1]/"desktop"/"icons"/"icon.png"
-        with patch.object(studio.sys, "platform", "darwin"):
-            studio.icons(self.base)
-        self.assertEqual((self.base/"icon.png").read_bytes(), icon.read_bytes())
+        self.assertEqual(studio.BINARY.with_name("icon.png").read_bytes(), icon.read_bytes())
 
     def test_shared_library_round_trip(self):
         a = studio.import_file(self.library, self.source, "Screen", library=True)
@@ -39,6 +40,38 @@ class TestStudio(unittest.TestCase):
         self.assertEqual(b["kind"], "image")
         (self.library/(a["id"]+".json")).write_text(json.dumps({**a, "path": "../Sample.png"}))
         self.assertEqual(list(studio.global_assets(self.library)), [])
+
+    def test_local_picker_cancellation_and_new_project_validation(self):
+        job = dict(op="folder", create=True)
+        with patch.object(studio.studio_files, "pick_folder", return_value=""):
+            result = studio.media_job(self.project, self.base, dict(assets=[]), [], job)
+            self.assertEqual(result, {"status": "cancelled"})
+        with patch.object(studio.studio_files, "pick_folder", return_value=str(self.project)):
+            result = studio.media_job(self.project, self.base, dict(assets=[]), [], job)
+        self.assertEqual(result["project"]["name"], self.project.name)
+        self.assertEqual(result["folder"], str(self.project.resolve()))
+        original = (self.project/"project.json").read_bytes()
+        with self.assertRaises(ValueError):
+            studio.studio_files.folder(str(self.project), True)
+        self.assertEqual((self.project/"project.json").read_bytes(), original)
+        with self.assertRaises(ValueError):
+            studio.read_project(self.library, "../Sample project/project.json")
+
+    def test_utf8_bom_is_preserved_in_the_save_baseline(self):
+        raw = json.dumps(dict(version=1, assets=[], clips=[])).encode('utf-8-sig')
+        (self.project/"project.json").write_bytes(raw)
+        doc, baseline = studio.read_project(self.project, "project.json")
+        self.assertEqual(doc["version"], 1)
+        self.assertEqual(baseline, raw)
+
+    def test_startup_picker_cancel_publishes_no_project(self):
+        for create in (False, True):
+            output = StringIO()
+            with patch.object(studio.studio_files, "pick_folder", return_value="") as picker, redirect_stdout(output):
+                studio.worker(self.base, dict(project="", create=create), None)
+            picker.assert_called_once_with(create)
+            self.assertEqual(output.getvalue(), "cancel\n")
+            self.assertFalse((self.base/"input.json").exists())
 
     def test_pause_scan_uses_project_assets_and_aborts_on_decode_failure(self):
         doc = dict(assets=[dict(id="v", path="media/video.mov"), dict(id="a", path="media/audio.wav")])
@@ -93,8 +126,20 @@ class TestStudio(unittest.TestCase):
         frame = (self.base/"4-1.rgba").read_bytes()
         self.assertEqual(len(frame), 1280*720*4)
         self.assertGreater(frame[1], frame[0])
-        self.assertEqual(studio.service(self.project, self.base, doc, {**job, "op": "export"}),
-                         "Exported to exports/v001")
+        dest = self.base/"Chart.mp4"
+        options = dict(fps=30, formats=[], source="markers", resolution="1080p",
+                       path=str(dest), rememberResolution=True)
+        export = {**job, "op": "export", "options": options}
+        with patch.object(studio.studio_files, "confirm", return_value=False):
+            result = studio.media_job(self.project, self.base, doc, [], export)
+            self.assertEqual(result, {"status": "cancelled"})
+        self.assertFalse(dest.exists())
+        with patch.object(studio.studio_files, "confirm", return_value=True):
+            result = studio.media_job(self.project, self.base, doc, [], export)
+        self.assertEqual((result["status"], result["version"]), ("exported", "v001"))
+        self.assertTrue(result["remembered"])
+        self.assertEqual(result["resolution"], "1080p")
+        self.assertEqual(dest.read_bytes(), (self.project/"exports/v001/video.mp4").read_bytes())
         report = json.loads((self.project/"exports/v001/report.json").read_bytes())
         self.assertEqual(report["project"], doc)
 
@@ -119,6 +164,25 @@ class TestStudio(unittest.TestCase):
         self.assertFalse((self.base/"7-46.rgba").exists())
         studio.preview(self.project, self.base, plan, 8, 46)
         self.assertEqual((self.base/"8-46.rgba").read_bytes(), bytes(size))
+
+    def test_full_rate_preview_keeps_both_pictures_on_a_seek_and_stops_at_the_cut(self):
+        path = self.base/"motion.mp4"
+        studio.media.ff("-f", "lavfi", "-i", "testsrc2=size=320x180:rate=60:duration=0.5",
+                        "-c:v", "libx264", path)
+        clip = dict(start=30, offset=2, frames=5, path=str(path), reader="", seek=0,
+                    layout="fit", openingHold=0, fade=False)
+        request = dict(revision=9, frame=33, fps=60, count=30, portrait=False, source=clip)
+        subprocess.run([studio.PREVIEW, self.base], input=json.dumps(request).encode()+b"\n",
+                       check=True, timeout=30)
+        expected = studio.media.ff(*studio.media.safe, "-i", path, "-an", "-vf",
+                                   studio.media.picture(clip, 1280, 720, fps=60)+",trim=start_frame=6",
+                                   "-pix_fmt", "rgba", "-f", "rawvideo", "pipe:1")
+        size = 1280*720*4
+        self.assertEqual(len(expected), 4*size)
+        self.assertNotEqual(expected[:size], expected[size:2*size])
+        self.assertEqual(sorted(f.name for f in self.base.glob("9-*")), [f"9-{i}.rgba" for i in range(66, 70)])
+        for i in range(4):
+            self.assertEqual((self.base/f"9-{66+i}.rgba").read_bytes(), expected[i*size:(i+1)*size])
 
     def test_blood_preview_rejects_invalid_timing_before_publication(self):
         import subprocess

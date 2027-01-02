@@ -1,0 +1,63 @@
+namespace studio
+
+test "Export checks reassemble filter output at every byte boundary and keep the last integrated value" {
+    let text = "[Parsed_ebur128_0 @ 0] TARGET:-23 LUFS   I: -70.0 LUFS   LRA: 0.0 LU\r\n"
+    text.push("[Parsed_metadata_2 @ 0] lavfi.signalstats.YAVG=16.50\n")
+    text.push("other diagnostic · not a reading\nlavfi.signalstats.YAVG=230\nlavfi.signalstats.YAVG=19.9\r\n")
+    text.push("  Integrated loudness:\n    I:      -18.0 LUFS")
+    let bytes = std.bytes.of_str(text)
+    for at in 0..bytes.len()+1 {
+        let data = std.bytes.Bytes.new()
+        let levels = MovieLevels {}
+        data.push_bytes(bytes[0..at])
+        assert movie_lines(mut levels, mut data, false)
+        data.push_bytes(bytes[at..bytes.len()])
+        assert movie_lines(mut levels, mut data, true)
+        assert data.len() == 0 && levels.frames == 3 && levels.dark == 2 && levels.flashes == 1
+        assert levels.loudness == "-18.0"
+    }
+}
+
+test "Export checks use strict luma thresholds and overlapping triples" {
+    let levels = MovieLevels {}
+    for y in [20.0f64, 100.0, 20.0, 120.0, 50.0] { movie_level(mut levels, y) }
+    assert levels.dark == 0 && levels.flashes == 0
+    levels = MovieLevels {}
+    for y in [16.0f64, 200.0, 46.0] { movie_level(mut levels, y) }
+    assert levels.dark == 1 && levels.flashes == 0
+    levels = MovieLevels {}
+    for y in [16.0f64, 200.0, 16.0, 200.0, 16.0] { movie_level(mut levels, y) }
+    assert levels.dark == 3 && levels.flashes == 3
+}
+
+test "Export checks append crop and audio warnings by compiled position in both orientations" {
+    let plan = clawcut.Timeline { fps: 30, duration: 30, clips: [
+        clawcut.View { clip: clawcut.Clip { id: "a", frames: 30, layout: "fill", fade: .Null }, width: .Some(1920), height: .Some(1080) },
+        clawcut.View { clip: clawcut.Clip { id: "b", frames: 30, layout: "fill", fade: .Null }, width: .Some(1080), height: .Some(1920) },
+        clawcut.View { clip: clawcut.Clip { id: "voice", frames: 20, start: 10, track: "voice", fade: .Null } },
+        clawcut.View { clip: clawcut.Clip { id: "tune", frames: 31, track: "music", fade: .Null } },
+    ] }
+    let size = Canvas { w: 1920, h: 1080, fps: 60, frames: 30 }
+    let checks: Vec<str> = ["60 frames at 60 fps · 1920 × 1080", "BT.709"]
+    let levels = MovieLevels { frames: 60, dark: 30, flashes: 1, loudness: "-27.2" }
+    movie_checks(mut checks, levels, size, plan)
+    assert checks.len() == 6 && checks[2] == "30 dark frames · 1 possible flashes" && checks[3] == "-27.2 LUFS integrated"
+    assert checks[4] == "Check crop on clip 2" && checks[5] == "Audio clipped at end on music"
+    checks.clear()
+    size.w = 1080
+    size.h = 1920
+    movie_checks(mut checks, MovieLevels {}, size, plan)
+    assert checks == ["Luma analysis unavailable", "Check audio manually", "Check crop on clip 1", "Audio clipped at end on music"]
+    plan.clips[1].height = .Some(std.i64.MAX)
+    assert crop_warning(plan.clips[1], size)
+}
+
+test "Export checks reject oversized partial lines and ignore malformed readings" {
+    let levels = MovieLevels {}
+    let data = std.bytes.Bytes.new()
+    data.push_str("lavfi.signalstats.YAVG=nan\nI:  infinity LUFS\nI: ignore LUFS\n")
+    assert movie_lines(mut levels, mut data, false)
+    assert levels.frames == 0 && levels.loudness.is_empty()
+    data.push_str(std.text.repeat("x", 65537))
+    assert !movie_lines(mut levels, mut data, false)
+}

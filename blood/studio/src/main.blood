@@ -12,6 +12,8 @@ pub struct Project {
 pub enum Playback {
     Paused
     Playing
+    ScrubbingPaused
+    ScrubbingPlaying
     Listening { index: u64, shared: bool }
     Held { index: u64, shared: bool }
 }
@@ -19,11 +21,13 @@ pub enum Playback {
 @derive(Copy, Eq)
 pub enum Storage {
     Idle
-    Saving
+    Saving { after: Departure }
+    SaveCopy
+    ChoosingFolder { create: bool }
+    Closing
     Picking
     Importing
-    Exporting
-    Rendering
+    ExportDialog { draft: ExportDraft }
     Transfer { promote: bool, index: u64 }
     Copying { promote: bool }
     Request { task: Task, target: Target, revision: i64 }
@@ -31,29 +35,70 @@ pub enum Storage {
 }
 
 @derive(Copy, Eq)
-pub enum Panel { Chat, Agent, Clip, Summary, Connection, Shortcuts, History, Cuts, Speech, Settings }
+pub enum Panel { Chat, Agent }
 
 @derive(Copy, Eq)
 pub enum Library { Assets, Global, Notes }
 
+// A stopped worker cannot accept more jobs. Keep the cut open for Save,
+// Save a copy and Close. Only a fresh project session starts another worker.
+@derive(Copy, Eq)
+pub enum MediaWorker { Running, Stopped }
+
+priv const MEDIA_STOPPED: str = "Media worker stopped. Save and reopen."
+
 pub enum Action {
+    WorkerStopped
+    Note { id: str, event: NoteEvent }
+    ToggleNoteNotice
+    SelectText { request: FieldSelection }
     Preview
     Limit { file: bool }
-    ToggleDirect
-    ToggleSpeech
+    Setup { event: SetupAction }
     Question { text: str }
+    EditQuestion { change: ui.FieldChange }
+    Compose { event: DraftEvent }
+    RecallQuestion { step: RecallStep }
+    Prompts { event: PromptEvent }
+    Reference { event: ReferenceEvent }
     Ask
     CancelQuestion
+    DecideSkill { id: u64, decision: SkillDecision }
+    Web { id: u64, hop: u64, event: WebEvent }
+    Sharing { event: SharingAction }
+    InspectContext
+    RetrySkills
+    RetryModels
+    NewChat
+    ChatHistory
+    Latest
+    OpenChat { id: u64 }
     Decide { approve: bool }
     PauseReview { event: PauseAction }
+    TrimReview { event: TrimAction }
+    ReviewFocus { control: ReviewControl }
+    ClipTrim { event: ClipTrimEvent }
+    ClipMove { event: ClipMoveEvent }
+    JoinReview { revision: i64, key: str, event: JoinAction }
+    UndoRestore { revision: i64 }
+    JoinFocus { target: JoinFocus }
+    CutUnavailable
+    DismissCutHint
+    JoinNumber { value: str }
     FindPauses
     CancelScan
+    CancelRender
+    RefineVisual
+    ReplaceScenes
+    StopExportAndQuit
     Import
     Drop { index: u64, frame: i64, lane: str }
     Position { index: u64, frame: i64 }
     ToggleClip { index: u64 }
     ClearSelection { frame: i64 }
     Context { target: Target, x: f32, y: f32, frame: i64 }
+    BarWindow { focused: bool }
+    BarKey { key: ui.KeyIn, from_menu: bool }
     Choose { row: u64 }
     Focus { delta: i64 }
     Dismiss
@@ -62,46 +107,82 @@ pub enum Action {
     Confirm
     Music { index: u64 }
     Extract
+    Stream { event: StreamEvent }
     Panel { panel: Panel }
     Library { tab: Library }
+    ProjectNav { key: ProjectKey }
     Search { value: str }
     Filter { kind: str }
     ResetSearch
     TrackSound { lane: str }
     SetZoom { quarters: i64 }
+    PanTimeline { pages: f64 }
     Transfer { promote: bool, index: u64 }
     Pick { index: u64 }
     Zoom { delta: i64 }
+    Workspace { event: WorkspaceAction }
+    Layout { event: DockEvent }
     Sidebar { left: bool }
     Full
     Snap
-    Describe { title: bool }
-    NextShot { forward: bool }
+    Tool { tool: EditorTool }
+    Marker { id: str, event: MarkerEvent }
+    InsertText
+    SeekHold { frames: i64, event: SeekEvent }
     Step { frames: i64 }
     Seek { frame: i64 }
+    Scrub { kind: ui.DragKind, frame: i64 }
+    ToggleScrubAudio
     Select { index: u64 }
     Add { index: u64 }
     Input { value: str }
     Edit { op: str }
     Toggle
     Monitor
+    Captions { view: CaptionView }
+    Transcript { event: TranscriptEvent }
+    Reports { id: u64, event: ReportEvent }
     Listen { index: u64, shared: bool }
     Undo
     Redo
     Save
+    SaveCopy
+    Leave { target: Departure }
+    ResolveLeave { save: bool }
+    ToggleAutosave
+    Appearance { theme: str }
     Export
+    ConfigureExport { event: ExportAction }
 }
 
 pub struct Editor {
+    diagnostics: Diagnostics = Diagnostics {}
     project: Project
+    worker: MediaWorker = .Running
     popup: Popup = .Closed
+    // Optional v1 metadata discovered locally. Never persist it on dismissal.
+    stream_counts: Map<str,i64> = Map.new<str,i64>()
     review: Review = .Idle
+    joins: JoinReview = JoinReview {}
+    cut_hint: CutHint = .Hidden
     model: str = ""
-    question: str = ""
+    models: ModelList = .Unchecked
+    provider_tab: Provider = .Ollama
+    question: ui.TextField = ui.TextField {}
+    composer: ComposerSkills = .New
+    sharing: Sharing = .Queued { change: .Load }
+    once_names: Option<Vec<str>> = .None
+    disclosure: Disclosure = .Editing
+    dialogue: Dialogue = Dialogue {}
+    // Local follow-ups from the current Agent pause scan.
     messages: Vec<str> = []
     sequence: u64 = 0
     chat: Chat = .Idle
+    session_sites: Vec<DomainRule> = []
+    session_pins: Vec<SitePin> = []
+    undoable_imports: Vec<u64> = []
     draft: str = ""
+    field_selection: Option<FieldSelection> = .None
     removed: Vec<u64> = []
     timeline_only: Vec<u64> = []
     retired: Vec<u64> = []
@@ -111,24 +192,36 @@ pub struct Editor {
     frame: i64 = 0
     selection: Vec<str> = []
     playback: Playback = .Paused
+    seek_hold: SeekHold = .Idle
     quiet: bool = false
+    captions: CaptionTrack = CaptionTrack {}
+    show_captions: bool = false
+    review_captions: bool = false
+    scrub_audio: bool = true
+    scrub_notice: ScrubNotice = .Hidden
+    scrub_sequence: u64 = 0
     listen_frame: i64 = 0
     storage: Storage = .Idle
     input: str = ""
     status: str = "Project opened"
     activity: str = "Waiting for a client"
     image: ui.ImageId = ui.ImageId.none()
+    image_key: str = ""
     icons: Map<str, ui.ImageId> = Map.new<str, ui.ImageId>()
     thumbs: Vec<ui.ImageId> = []
     shared: Vec<clawcut.Source> = []
     shared_thumbs: Vec<ui.ImageId> = []
     library_enabled: bool = false
-    panel: Panel = .Agent
+    panel: Panel = .Chat
+    gateway_label: str = "Unavailable"
     tab: Library = .Assets
+    notes: Notes = Notes {}
     query: str = ""
     filter: str = ""
     picked: Option<u64> = .None
-    zoom_quarters: i64 = 4
+    timeline: TimelineView = .Fit
+    workspace: Workspace = Workspace {}
+    // Logical visibility (Media, Agent), independent of their dock positions.
     left: bool = true
     right: bool = true
     full: bool = false
@@ -139,20 +232,26 @@ pub struct Editor {
     audition: Audition = .Idle
     work: Work = .Idle
     connected: bool = false
-    direct: bool = false
+    access: Access = .Review
+    agent_access: AgentSpeechAccess = AgentSpeechAccess {}
+    transcript_access: TranscriptAccess = TranscriptAccess {}
+    setup: Setup = Setup {}
     version: str = ""
     version_rev: i64 = 0
     saved: i64 = 1
+    autosave: Autosave = .Ready
     resolution: str = "4K"
+    exports: Vec<str> = []
+    reports: ReportPanel = ReportPanel {}
+    report_images: Vec<ReportImage> = []
     theme: str = "light"
     os_dark: bool = false
-    share_speech: bool = false
     speech: std.json.Value = .Null
+    transcription: Transcription = .Ready { ticket: 0, paused: false }
+    transcript: TranscriptPanel = TranscriptPanel {}
+    text_import: TextImport = .Editing
     scope: str = ""
-    services: bool = false
-    signal_id: str = ""
     history: Vec<str> = []
-    title: bool = false
 }
 
 pub fn duration(s: Editor) -> i64 { clawcut.plan(s.project.cut.clips, s.project.assets).duration }
@@ -181,12 +280,15 @@ priv fn toggle_clip(mut s: Editor, index: u64) {
     s.playback = .Paused
 }
 
-pub fn seek(mut s: Editor, frame: i64) {
+pub fn seek(mut s: Editor, frame: i64, follow: bool = true) {
     let plan = clawcut.plan(s.project.cut.clips, s.project.assets)
     s.frame = std.num.clamp(frame, 0, std.num.max(0, plan.duration - 1))
+    reveal_frame(mut s, plan, follow || s.frame != frame)
 }
 
 pub struct Version {
+    // Identifies the action crossed by this Undo or Redo step.
+    turn: Option<u64> = .None
     cut: clawcut.Cut
     names: Vec<Option<str>>
     removed: Vec<u64>
@@ -202,42 +304,59 @@ priv fn version(s: Editor) -> Version {
 priv fn restore(mut s: Editor, move item: Version, title: str) {
     for i in 0..item.names.len() { s.project.assets[i].name = item.names[i].clone() }
     s.removed = item.removed.clone()
+    // Extracted audio, approved downloads and renders belong to a specific edit.
+    // Keep stable worker indices for Redo while restoring older versions.
+    for i in item.names.len()..s.project.assets.len() {
+        if s.project.assets[i].extractedFrom.is_some() || s.undoable_imports.contains(i) { s.removed.push(i) }
+    }
     s.timeline_only = item.timeline_only.clone()
     s.picked = .None
     changed(mut s, item.cut.clone(), title)
 }
 
-pub fn remember(mut s: Editor) {
+pub fn remember(mut s: Editor, turn: Option<u64> = .None) {
     let current = version(s)
+    current.turn = turn
     s.past.push(move current)
     if s.past.len() > 100 { let _ = s.past.remove(0) ?? return }
     s.future.clear()
 }
 
 pub fn changed(mut s: Editor, move next: clawcut.Cut, message: str) {
-    s.popup = .Closed
+    if s.workspace.resize is .Trimming { .. } | .Pressed { .. } | .Moving { .. } { s.workspace.resize = .Idle }
+    if !(s.popup is .Tool { tool: .Cuts }) { s.popup = .Closed }
     let remaining = Set.new<str>()
     for c in next.clips { remaining.insert(c.id.clone()) }
     s.selection.retain { key => remaining.contains(key) }
     s.project.cut = move next
+    refresh_captions(mut s)
+    reconcile_notes(mut s.notes, s.project.cut)
+    refresh_joins(mut s)
     s.rev += 1
     s.status = message.clone()
     s.history.push("r${s.rev}    $message")
     s.playback = .Paused
+    // An edit can shorten the cut. Keep the user's pan unless the
+    // playhead itself had to move back inside the new duration.
     let at = s.frame
-    seek(mut s, at)
+    seek(mut s, at, false)
 }
 
-pub fn apply(mut s: Editor, move e: clawcut.Edit) -> str {
+priv fn fresh_salt(s: Editor) -> i64 {
     // A project reopened from a saved copy may already contain IDs minted
     // by a previous session. Allocate only against the current snapshot.
     let used = clawcut.ids(s.project.cut, s.project.assets)
     let salt = s.rev
     while used.contains("native-$salt-a") || used.contains("native-$salt-b") { salt += 1 }
+    salt
+}
+
+pub fn apply(mut s: Editor, move e: clawcut.Edit, bounds: Option<clawcut.Revision> = .None) -> str {
+    let salt = fresh_salt(s)
     e.fresh = .Some("native-$salt-a")
     e.second = .Some("native-$salt-b")
     let next = s.project.cut.clone()
-    let error = clawcut.edit(mut next, s.project.assets, e, s.project.defaults, .None)
+    let error = clawcut.edit(mut next, s.project.assets, e, s.project.defaults, bounds)
     if !error.is_empty() { return error }
     if e.op == "card" {
         let cards = next.cards.clone() ?? []
@@ -292,10 +411,159 @@ priv fn operate(mut s: Editor, op: str) -> str {
     apply(mut s, move e)
 }
 
+priv fn undo_edit(mut s: Editor) {
+    let cut = s.past.pop() ?? return
+    let current = version(s)
+    current.turn = cut.turn
+    record_decision(mut s.dialogue, cut.turn, .Undo)
+    s.future.push(move current)
+    restore(mut s, move cut, "Undid edit")
+}
+
 pub fn act(mut s: Editor, move msg: Action) {
+    if msg is .SeekHold { frames, event } {
+        seek_event(mut s, frames, event)
+        return
+    }
+    if !(msg is .BarWindow { focused: true } | .Compose { event: .Blur | .Release }) { s.seek_hold = .Idle }
+    if msg is .BarWindow { focused } {
+        if !focused && s.popup is .Menu { target: .Bar { .. }, .. } | .Layout { .. } { s.popup = .Closed }
+        return
+    }
+    if msg is .Layout { event } { dock_event(mut s, event); return }
+    if s.popup is .Layout { .. } {
+        if msg is .Dismiss | .Leave { target: .Close } { s.popup = .Closed }
+        if !(msg is .WorkerStopped | .Leave { target: .Close } | .Compose { event: .Blur | .Release }) { return }
+    }
+    if msg is .Context { target: .Bar { revision, .. }, .. } && (!bar_available(s) || revision != s.rev) { return }
+    if msg is .BarKey { key, .. } { bar_key(mut s, key); return }
+    if s.popup is .Menu { target: .Bar { .. }, .. } {
+        if msg is .Leave { target: .Close } { s.popup = .Closed }
+        // A shortcut queued before the menu appeared must not edit the cut.
+        if !(msg is .Context { target: .Bar { .. }, .. } | .Choose { .. } | .Focus { .. } | .Dismiss |
+            .WorkerStopped | .Leave { .. } | .Compose { event: .Blur | .Release }) { return }
+    }
+    // Wheel input must never cancel a captured drag or a pending disclosure.
+    if msg is .PanTimeline { pages } { pan_timeline(mut s, pages); return }
+    if msg is .Compose { event } && event is .Focus | .Blur | .Release | .Scroll { .. } {
+        draft_event(mut s, event)
+        return
+    }
+    if msg is .SelectText { request } { s.field_selection = .Some(request.clone()); return }
+    if (s.workspace.resize is .Pressed { .. } | .Moving { .. }) && !(msg is .ClipMove { .. }) {
+        s.workspace.resize = .Idle
+        if msg is .ClearSelection { .. } { return }
+    }
+    if s.workspace.resize is .Trimming { .. } && !(msg is .ClipTrim { .. }) {
+        if msg is .ClearSelection { .. } { s.workspace.resize = .Idle; return }
+        if !(msg is .WorkerStopped | .Leave { .. }) { return }
+        s.workspace.resize = .Idle
+    }
+    if !(msg is .Sharing { event: .Send } | .Ask) { s.disclosure = .Editing }
+    // A command taking the playhead away cancels the drag. Ignore its
+    // eventual pointer-up, including after a save or modal transition.
+    if scrubbing(s) && !(msg is .Scrub { .. } | .Monitor | .ToggleScrubAudio | .Captions { .. }) {
+        s.playback = .Paused
+        if msg is .ClearSelection { frame: -1 } { return }
+    }
+    if msg is .WorkerStopped {
+        record_event(mut s.diagnostics, .Stopped)
+        s.worker = .Stopped
+        s.playback = .Paused
+        if audition_id(s) != 0 { s.audition = .Failed { audio: false } }
+        s.status = MEDIA_STOPPED
+        return
+    }
+    if exporting(s) { export_exit_action(mut s, msg); return }
     if msg is .CancelScan { cancel_scan(mut s); return }
+    if msg is .CancelRender { cancel_render(mut s); return }
+    if msg is .Leave { .. } && (!(s.work is .Idle) || !(s.review is .Idle)) {
+        s.status = "Finish the current action before leaving this project."
+        return
+    }
     if !(s.work is .Idle) { return }
+    if msg is .Captions { view } { toggle_captions(mut s, view); return }
+    if s.storage is .ChoosingFolder { .. } | .Closing | .Saving { .. } { return }
+    if s.popup is .Reopened { suppress } {
+        if msg is .ToggleNoteNotice { s.popup = .Reopened { suppress: !suppress } }
+        if msg is .Dismiss {
+            s.notes.show_notice = !suppress
+            s.popup = .Closed
+        }
+        return
+    }
+    if s.popup is .Streams { draft } {
+        if msg is .Dismiss { s.popup = .Closed }
+        if msg is .Stream { event } { stream_event(mut s, draft, event) }
+        return
+    }
+    if s.popup is .ModelPicker {
+        if s.models is .Saving { .. } { return }
+        if msg is .Dismiss { s.popup = .Closed }
+        if msg is .Setup { event: .Agent } {
+            s.popup = .Closed
+            open_setup(mut s, .Agent)
+        }
+        if msg is .Setup { event: .Models { event: choice } } && choice is .Choose { .. } {
+            model_action(mut s, choice)
+        }
+        return
+    }
+    if s.popup is .AssetPicker {
+        if msg is .Dismiss { s.popup = .Closed }
+        if move msg is .Reference { event } { reference_event(mut s, move event) }
+        return
+    }
+    if s.popup is .Tool { tool: .Note | .Beat | .Phrases } {
+        match move msg {
+            .Note { id, event } => { if id == s.notes.form.body.id { form_event(mut s, move event) } },
+            .Transcript { event: .Load } => choose_text(mut s),
+            .Dismiss => form_event(mut s, .Cancel),
+            _ => {},
+        }
+        return
+    }
+    if msg is .Transcript { event } { transcript_event(mut s, event.clone()); return }
+    if msg is .Reports { id, event } { report_event(mut s, id, event); return }
+    if s.popup is .Tool { tool } && !tool_action(mut s, tool, msg) { return }
+    if s.popup is .Prompts {
+        if msg is .Dismiss { s.popup = .Closed }
+        if move msg is .Prompts { event } { prompt_event(mut s, move event) }
+        return
+    }
+    if s.popup is .Sharing {
+        if msg is .Dismiss { s.popup = .Closed }
+        if move msg is .Sharing { event } { sharing_action(mut s, event) }
+        return
+    }
+    if s.popup is .Context {
+        if msg is .Dismiss { s.popup = .Closed }
+        return
+    }
+    if s.popup is .Settings { page } {
+        if choosing_device_folder(s) { return }
+        // Global settings reuses the device preferences from Project settings.
+        if page != .Global || !(msg is .ToggleAutosave | .Appearance { .. }) {
+            if msg is .Dismiss { close_setup(mut s) }
+            if move msg is .Setup { event } { setup_action(mut s, page, move event) }
+            return
+        }
+    }
+    if s.popup is .Leave { target } {
+        if msg is .Dismiss { s.popup = .Closed }
+        if msg is .ResolveLeave { save } {
+            s.popup = .Closed
+            s.storage = if save { .Saving { after: target } } else { depart(target) }
+        }
+        return
+    }
+    if s.storage is .ExportDialog { draft } {
+        if msg is .ConfigureExport { event } { configure_export(mut s, draft, event) }
+        return
+    }
     if !(s.review is .Idle) {
+        if msg is .RefineVisual { refine_visual(mut s); return }
+        if msg is .ReplaceScenes { decide(mut s, true, true); return }
         if msg is .Limit { file } { adjust(mut s, file) }
         if msg is .Preview {
             if s.review is .Pending { command, .. } {
@@ -305,18 +573,50 @@ pub fn act(mut s: Editor, move msg: Action) {
             }
         }
         if msg is .Decide { approve } { decide(mut s, approve) }
+        if msg is .TrimReview { event } { review_trim(mut s, event) }
         if msg is .PauseReview { event } { pause_action(mut s, event) }
         return
     }
     match move msg {
-        .Preview | .Limit { .. } => {}
-        .ToggleDirect => s.direct = !s.direct
-        .ToggleSpeech => s.share_speech = !s.share_speech
-        .Question { text } => s.question = move text
+        .Note { id, event } => note_action(mut s, id, move event)
+        .Marker { id, event } => marker_action(mut s, id, event)
+        .ToggleNoteNotice => {}
+        .Preview | .Limit { .. } | .WorkerStopped | .SelectText { .. } => {}
+        .Setup { event } => open_setup(mut s, move event)
+        .ClipTrim { event } => trim_clip(mut s, event)
+        .ClipMove { event } => move_clip(mut s, event)
+        .Question { text } => { if s.chat is .Idle { set_question(mut s.question, text); s.dialogue.recall = .Draft } }
+        .EditQuestion { change } => edit_draft(mut s, move change)
+        .Compose { event } => { if s.chat is .Idle { draft_event(mut s, event) } }
+        .RecallQuestion { step } => recall_question(mut s, step)
+        .Reference { event } => reference_event(mut s, move event)
+        .Prompts { event } => prompt_event(mut s, move event)
+        .Sharing { event } => sharing_action(mut s, event)
+        .InspectContext => {
+            if chat_ready(s) && s.panel == .Chat && s.dialogue.page == .Conversation {
+                s.playback = .Paused
+                s.popup = .Context
+            }
+        }
+        .RetrySkills => { if s.composer is .Failed { s.composer = .New } }
+        .RetryModels => {
+            if chat_ready(s) && s.right && !s.full && s.panel == .Chat && s.dialogue.page == .Conversation &&
+                s.provider_tab == .Ollama && missing_model(s) { refresh_models(mut s) }
+        }
         .Ask => ask(mut s)
         .CancelQuestion => cancel(mut s)
-        .Decide { .. } | .PauseReview { .. } | .CancelScan => {}
-        .FindPauses => find_pauses(mut s, .None)
+        .DecideSkill { id, decision } => decide_skill(mut s, id, decision)
+        .Web { id, hop, event } => web_action(mut s, id, hop, move event)
+        .NewChat => switch_chat(mut s, .None)
+        .ChatHistory => chat_history(mut s)
+        .Latest => { if s.panel == .Chat && s.dialogue.page == .Conversation { s.dialogue.scroll = .Jump } }
+        .OpenChat { id } => switch_chat(mut s, .Some(id))
+        .Decide { .. } | .PauseReview { .. } | .TrimReview { .. } | .ReviewFocus { .. } | .CancelScan | .CancelRender | .RefineVisual | .ReplaceScenes | .StopExportAndQuit => {}
+        .JoinReview { revision, key, event } => join_action(mut s, revision, key, event)
+        .CutUnavailable => {}
+        .DismissCutHint => if s.cut_hint is .Showing { .. } { s.cut_hint = .Dismissed }
+        .JoinNumber { .. } | .JoinFocus { .. } | .InsertText | .Input { .. } => {}
+        .FindPauses => { if s.chat is .Idle { find_pauses(mut s, .None) } }
         .Import => { if s.storage == .Idle { s.storage = .Picking } }
         .Drop { index, frame, lane } => place(mut s, index, frame, lane)
         .Position { index, frame } => position(mut s, index, frame)
@@ -326,6 +626,7 @@ pub fn act(mut s: Editor, move msg: Action) {
             if frame >= 0 { s.playback = .Paused; seek(mut s, frame) }
         }
         .Context { target, x, y, frame } => open_menu(mut s, target, x, y, frame)
+        .BarWindow { .. } | .BarKey { .. } | .ProjectNav { .. } | .Layout { .. } => {}
         .Dismiss => s.popup = .Closed
         .Choose { row } => choose(mut s, row)
         .Focus { delta } => navigate(mut s, delta)
@@ -341,8 +642,10 @@ pub fn act(mut s: Editor, move msg: Action) {
             if !error.is_empty() { s.status = move error }
         }
         .Extract => extract(mut s)
+        .Stream { .. } => {}
         .Panel { panel } => { s.right = true; s.panel = panel }
         .Library { tab } => {
+            if tab == s.tab { return }
             if s.playback != .Playing { s.playback = .Paused }
             s.tab = tab
             s.picked = .None
@@ -361,25 +664,24 @@ pub fn act(mut s: Editor, move msg: Action) {
         .Filter { kind } => { s.filter = move kind; s.picked = .None; s.popup = .Closed }
         .ResetSearch => { s.query = ""; s.filter = ""; s.picked = .None }
         .TrackSound { lane } => toggle_lane(mut s, lane)
-        .SetZoom { quarters } => s.zoom_quarters = std.num.clamp(quarters, 4, 32)
+        .PanTimeline { .. } => {}
+        .SetZoom { quarters } => zoom_timeline(mut s, quarters)
         .Pick { index } => { s.picked = .Some(index); s.selection.clear() }
-        .Zoom { delta } => s.zoom_quarters = std.num.clamp(s.zoom_quarters+delta, 4, 32)
+        .Zoom { delta } => { let next = zoom_quarters(s)+delta; zoom_timeline(mut s, next) }
+        .Workspace { event } => workspace_action(mut s, event)
         .Sidebar { left } => { if left { s.left = !s.left } else { s.right = !s.right } }
         .Full => s.full = !s.full
         .Snap => s.snap = !s.snap
-        .Describe { title } => { s.title = title; s.panel = .Agent; s.right = true; s.input = "" }
-        .NextShot { forward } => {
-            let plan = clawcut.plan(s.project.cut.clips, s.project.assets)
-            let at = if forward { plan.duration-1 } else { 0i64 }
-            for i in 0..plan.starts.len() {
-                if s.project.cut.clips[i].track != "video" { continue }
-                let pos = plan.starts[i]
-                if forward && pos > s.frame { at = std.num.min(at, pos) }
-                if !forward && pos < s.frame { at = std.num.max(at, pos) }
+        .Tool { tool } => open_tool(mut s, tool)
+        .SeekHold { .. } => {}
+        .Scrub { kind, frame } => scrub(mut s, kind, frame)
+        .ToggleScrubAudio => {
+            if s.popup is .Closed {
+                s.scrub_audio = !s.scrub_audio
+                s.scrub_notice = .Show
             }
-            s.playback = .Paused
-            seek(mut s, at)
         }
+        .Captions { .. } | .Transcript { .. } | .Reports { .. } => {}
         .Monitor => s.quiet = !s.quiet
         .Listen { index, shared } => listen(mut s, index, shared)
         .Toggle => {
@@ -389,24 +691,23 @@ pub fn act(mut s: Editor, move msg: Action) {
                 s.playback = .Playing
             } else { s.playback = .Paused }
         }
-        .Input { value } => s.input = move value
         .Seek { frame } => { s.playback = .Paused; seek(mut s, frame) }
-        .Step { frames } => { s.playback = .Paused; let at = s.frame + frames; seek(mut s, at) }
+        .Step { frames } => step_viewer(mut s, frames)
         .Select { index } => {
             if index >= s.project.cut.clips.len() { return }
             s.playback = .Paused
-            s.frame = clawcut.plan(s.project.cut.clips, s.project.assets).starts[index]
+            let plan = clawcut.plan(s.project.cut.clips, s.project.assets)
+            s.frame = plan.starts[index]
+            reveal_frame(mut s, plan)
             s.selection = [s.project.cut.clips[index].id.clone()]
         }
-        .Undo => {
-            let cut = s.past.pop() ?? return
-            let current = version(s)
-            s.future.push(move current)
-            restore(mut s, move cut, "Undid edit")
-        }
+        .Undo => undo_edit(mut s)
+        .UndoRestore { .. } => {}
         .Redo => {
             let cut = s.future.pop() ?? return
             let current = version(s)
+            current.turn = cut.turn
+            record_decision(mut s.dialogue, cut.turn, .Redo)
             s.past.push(move current)
             restore(mut s, move cut, "Redid edit")
         }
@@ -416,8 +717,30 @@ pub fn act(mut s: Editor, move msg: Action) {
             else if op == "card" || op == "comment" || op == "beat" { s.input = "" }
         }
         .Add { index } => place(mut s, index, -1, "")
-        .Save => { if s.storage == .Idle { s.storage = .Saving } }
-        .Export => { if s.storage == .Idle { s.storage = .Exporting } }
+        .Save => { if s.storage == .Idle { s.storage = .Saving { after: .Stay } } }
+        .SaveCopy => { if s.storage == .Idle { s.storage = .SaveCopy } }
+        .Leave { target } => {
+            if s.storage != .Idle || !(s.chat is .Idle) || !(s.popup is .Closed) {
+                s.status = "Finish the current action before leaving this project."
+                return
+            }
+            s.playback = .Paused
+            if s.rev != s.saved { s.popup = .Leave { target } }
+            else { s.storage = depart(target) }
+        }
+        .ResolveLeave { .. } => {}
+        .ToggleAutosave => {
+            s.autosave = if s.autosave is .Off { .Ready } else { .Off }
+            s.status = if s.autosave is .Off { "Autosave off" } else { "Autosave on" }
+        }
+        .Appearance { theme } => {
+            if theme == "dark" || theme == "light" || theme == "system" {
+                s.theme = move theme
+                s.status = "Appearance   /   ${s.theme}"
+            }
+        }
+        .Export => open_export(mut s)
+        .ConfigureExport { .. } => {}
     }
 }
 
@@ -439,5 +762,5 @@ test "native workflow rejects invalid cuts and restores history without reusing 
     assert s.future.is_empty() && duration(s) == 89
     act(mut s, .Export)
     act(mut s, .Save)
-    assert s.storage == .Exporting
+    assert s.storage is .ExportDialog { .. }
 }

@@ -1,0 +1,155 @@
+namespace studio
+
+priv fn network_event(move event: NetworkAction) -> Action {
+    .Setup { event: .Network { event: move event } }
+}
+
+priv fn network_field(mut v: ui.View<Action>, s: Editor) -> ui.FieldSpec {
+    let style = v.style(ui.Style { font: face(13.0, 0), color: ink(s, TEXT), bg: ink(s, TRACK),
+        border: ink(s, LINE), border_w: 1.0, radius: 6.0 })
+    ui.FieldSpec { h: fixed(33.0), font: .Some(face(13.0, 0)), style }
+}
+
+priv fn network_rule(mut v: ui.View<Action>, s: Editor, rule: DomainRule, index: u64) {
+    let host = rule.host
+    v.col("site-$index", ui.Box { gap: 7.0 }) { mut v =>
+        line(mut v, s, "line")
+        v.row("domain", ui.Box { align: .Center, gap: 10.0 }) { mut v =>
+            v.text_box("name", host, .Fill, .Hug, v.style(ui.Style { font: face(14.0, 2), color: ink(s, TEXT) }))
+            let active = rule.includeSubdomains
+            let style = v.style(ui.Style { font: face(12.0, 1), color: ink(s, TEXT), radius: 6.0,
+                bg: ink(s, if active { SELECTED } else { WHITE }), border_w: 1.0,
+                border: ink(s, if active { OUTLINE } else { LINE }), hover_border: ink(s, OUTLINE), pressed_bg: ink(s, CONTROL) })
+            v.button_box("recursive", if active { "✓  Include subdomains" } else { "Include subdomains" },
+                fixed(170.0), fixed(31.0), style, network_event(.Subdomains { index }))
+            v.describe_label("Include subdomains of $host")
+            v.describe_switch(active)
+            button(mut v, s, "remove", "Remove $host", "", network_event(.Remove { index }), 78.0, 31.0, "Remove", WHITE, LINE)
+        }
+        v.row("path", ui.Box { align: .Center, gap: 10.0 }) { mut v =>
+            label(mut v, s, "Path prefix", 13.0, 1, DIM)
+            v.field("prefix", "Whole host", rule.pathPrefix ?? "", network_field(mut v, s)) { move text =>
+                network_event(.EditPath { index, text: move text })
+            }
+            selectable_text(mut v)
+            v.describe_label("Path prefix for $host")
+        }
+    }
+}
+
+priv fn network_pin(mut v: ui.View<Action>, s: Editor, pin: SitePin, temporary: bool, enabled: bool) {
+    let site = "${pin.origin} at ${pin.address}"
+    v.row("pin-$temporary-${pin.origin}", ui.Box { gap: 8.0, align: .Center }) { mut v =>
+        v.text_box("site", site, .Fill, .Hug, v.style(ui.Style { font: face(13.0, 1), color: ink(s, TEXT) }))
+        button(mut v, s, "revoke", "Revoke private access to $site", "", network_event(.Forget { pin: pin.clone(), temporary }),
+            80.0, 31.0, "Revoke", WHITE, LINE, 14.0, enabled && s.chat is .Idle && s.review is .Idle)
+    }
+}
+
+priv fn network_page(mut v: ui.View<Action>, s: Editor) {
+    let form = s.setup.network
+    let busy = s.work is .NetworkQueued { .. } | .NetworkPending { .. }
+    if form.page is .ConfirmSite { pin, expires, .. } {
+        let body = v.style(ui.Style { font: face(14.0, 0), color: ink(s, TEXT) })
+        v.scroll("review", ui.Box { h: .Fill, gap: 12.0 }) { mut v =>
+            label(mut v, s, "Allow a private site for this project?", 15.0, 2)
+            v.text_box("warning", SITE_WARNING, .Fill, .Hug, body)
+            if pin.origin.starts_with("http:") { label(mut v, s, "HTTP sends data without encryption.", 13.0, 2) }
+            v.text_box("pin", "${pin.origin} at ${pin.address}", .Fill, .Hug, body)
+            v.text_box("scope", "The built-in Agent can read all paths on this site for this project on this computer. External MCP clients have no private access.", .Fill, .Hug, body)
+            v.row("decision", ui.Box { gap: 8.0 }) { mut v =>
+                button(mut v, s, "deny", "Deny private site access", "", network_event(.DenySite), 82.0, 32.0, "Deny", SELECTED, OUTLINE)
+                button(mut v, s, "allow", "Allow ${pin.origin} at ${pin.address} for this project", "",
+                    network_event(.ApproveSite { pin: pin.clone(), expires }), 155.0, 32.0, "Allow for project", WHITE, LINE)
+            }
+        }
+        return
+    }
+    let .Ready { saved } | .Removing { saved, .. } | .Adding { saved, .. } = form.page else {
+        v.col("loading", ui.Box { h: .Fill, gap: 12.0 }) { mut v =>
+            if form.page is .CheckingSite { .. } { label(mut v, s, "Checking private site address…") }
+            else if busy { label(mut v, s, "Loading network settings…") }
+            else {
+                label(mut v, s, form.message)
+                button(mut v, s, "retry", "Retry loading network settings", "", network_event(.Reload), 86.0, 32.0, "Retry", CONTROL, LINE)
+            }
+        }
+        return
+    }
+    let next = draft_domains(form)
+    let private_site = network_origin(form).is_some()
+    let issue = if private_site {
+        if saved.sites.stamp.is_empty() { "Check the private permissions file on this device and reopen settings." }
+        else if !saved.approved { "Clear the address and review the public list first." }
+        else if !(s.chat is .Idle && s.review is .Idle) { "Finish the current Agent request or review first." }
+        else { "" }
+    } else { domain_error(next) }
+    let add = !form.host.trim().is_empty() && issue.is_empty()
+    let clear = !form.rules.is_empty() || !form.host.is_empty() || !form.prefix.is_empty()
+    let save = !private_site && issue.is_empty() && (!saved.approved || next != saved.rules)
+    v.scroll("network", ui.Box { h: .Fill, gap: 10.0 }) { mut v =>
+        label(mut v, s, "Saved for this project", 15.0, 2)
+        label(mut v, s, "Allow public HTTPS sites for Agent and MCP requests in OpenShell.", 13.0, 1, DIM)
+        label(mut v, s, "Leave the path blank for the whole site.", 13.0, 1, DIM)
+        label(mut v, s, "For a private site, enter its address and port without a path, then choose Review.", 13.0, 1, DIM)
+        if !saved.approved {
+            label(mut v, s, "Access is blocked. Review and save this list to approve it on this device.", 13.0, 2)
+        }
+        v.row("add", ui.Box { align: .End, gap: 9.0 }) { mut v =>
+            v.col("site", ui.Box { w: .Fill, gap: 6.0 }) { mut v =>
+                label(mut v, s, "Allowed sites")
+                v.field("host", "e.g. example.org", form.host, network_field(mut v, s)) { move text => network_event(.Host { text: move text }) }
+                selectable_text(mut v)
+                v.describe_label("Allowed site")
+                v.on_key(.Enter, ui.Mods {}, network_event(.Add))
+            }
+            v.col("path", ui.Box { w: .Fill, gap: 6.0 }) { mut v =>
+                label(mut v, s, "Path prefix")
+                v.field("prefix", "e.g. /images", form.prefix, network_field(mut v, s)) { move text => network_event(.Prefix { text: move text }) }
+                selectable_text(mut v)
+                v.describe_label("Path prefix")
+                v.on_key(.Enter, ui.Mods {}, network_event(.Add))
+            }
+            if private_site {
+                button(mut v, s, "add", "Review private site", "", network_event(.Add), 84.0, 33.0, "Review", CONTROL, LINE, 15.0, add && !busy)
+            } else {
+                button(mut v, s, "add", "Add site", "Plus", network_event(.Add), 78.0, 33.0, "Add", CONTROL, LINE, 15.0, add && !busy)
+            }
+        }
+        if saved.sites.stamp.is_empty() { label(mut v, s, "Private permissions unavailable on this device.", 13.0, 1, DIM) }
+        else if !clear && saved.sites.pins.is_empty() { label(mut v, s, "No saved sites.", 13.0, 1, DIM) }
+        for i in 0..form.rules.len() { network_rule(mut v, s, form.rules[i], i) }
+        if !saved.sites.pins.is_empty() {
+            label(mut v, s, "Private sites on this device · Agent only", 14.0, 2)
+            for pin in saved.sites.pins { network_pin(mut v, s, pin, false, !busy) }
+        }
+        if !s.session_sites.is_empty() || !s.session_pins.is_empty() {
+            line(mut v, s, "session-divider")
+            label(mut v, s, "Agent access this session", 15.0, 2)
+            for pin in s.session_pins { network_pin(mut v, s, pin, true, !busy) }
+            for i in 0..s.session_sites.len() {
+                let rule = s.session_sites[i]
+                let site = rule.host.clone()
+                if rule.pathPrefix is .Some(path) { site.push(path) }
+                v.row("session-$i", ui.Box { gap: 8.0, align: .Center }) { mut v =>
+                    v.text_box("site", site, .Fill, .Hug, v.style(ui.Style { font: face(13.0, 1), color: ink(s, TEXT) }))
+                    button(mut v, s, "revoke", "Revoke session access to $site", "", network_event(.Revoke { rule: rule.clone() }),
+                        80.0, 31.0, "Revoke", WHITE, LINE, 14.0, s.chat is .Idle)
+                }
+            }
+            button(mut v, s, "clear-session", "Clear session access", "", network_event(.ClearSession),
+                155.0, 32.0, "Clear session access", CONTROL, LINE, 14.0, s.chat is .Idle)
+        }
+    }
+    let message = if !issue.is_empty() { issue.clone() } else { form.message.clone() }
+    if !message.is_empty() {
+        v.text_box("feedback", message, .Fill, .Hug, v.style(ui.Style { font: face(13.0, 1), color: ink(s, TEXT) }))
+        v.describe_live_polite()
+    }
+    v.row("actions", ui.Box { align: .Center }) { mut v =>
+        button(mut v, s, "clear", "Clear public sites", "", network_event(.Clear), 154.0, 34.0, "Clear public sites", WHITE, LINE, 15.0, clear && !busy)
+        v.rect("space", ui.Box { w: .Fill })
+        button(mut v, s, "save", "Save network settings", "", network_event(.Save), 90.0, 34.0,
+            if busy { "Saving…" } else { "Save" }, CONTROL, OUTLINE, 15.0, save && !busy)
+    }
+}

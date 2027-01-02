@@ -1,0 +1,29 @@
+namespace studio
+
+test "chat follows replies until the reader scrolls up and Latest returns to the end" {
+    let .Some(s) = example() else { assert false; return }
+    s.panel = .Chat
+    s.model = "local"
+    s.composer = loaded_skills([])
+    for i in 0..8 { completed_question(mut s, "How long is section $i?") }
+    let scene = ui.Scene.open<Action>(4096, 1120.0, 720.0)
+    scene.prefer(.Instant)
+    let sh = ui.FakeShell {}
+    let id = chat_details_id()
+    let _ = scene.step_with(s, mut sh, ui.OutlineText {}, screen)
+    let .Some(range) = scene.scroll_range_of(id) else { assert false; return }
+    assert range.most > 180.0 && follow_chat(mut scene, mut s)
+    assert scene.scroll_of(id) == range.most
+    assert scene.eph.scroll_by(id, -155.0, range.most, scene.now_ns)
+    assert follow_chat(mut scene, mut s) && s.dialogue.scroll is .Reading
+    let saved = scene.scroll_of(id)
+    s.messages.push("Preview complete.")
+    scene.invalidate()
+    let _ = scene.step_with(s, mut sh, ui.OutlineText {}, screen)
+    assert !follow_chat(mut scene, mut s) && scene.scroll_of(id) == saved
+    setup_click(mut scene, mut s, agent_id(.Right).child("head").child("chats").child("latest").child("hit"))
+    assert s.dialogue.scroll is .Jump && follow_chat(mut scene, mut s)
+    let .Some(current) = scene.scroll_range_of(id) else { assert false; return }
+    assert scene.scroll_of(id) == current.most && s.dialogue.scroll is .Following { .. }
+    assert s.rev == 1 && s.sequence == 8
+}

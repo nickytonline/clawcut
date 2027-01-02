@@ -1,0 +1,202 @@
+namespace studio
+
+// Match only the current request, using the same threshold and tie rule as
+// src/skills.ts. A slash command never falls back to an automatic match.
+priv fn skill_terms(text: str) -> Vec<str> {
+    let common = " about after agent and are can clip clips current for from how into its make please project selected that the this timeline use user using video want when with you your "
+    let words = Vec.new<str>()
+    let word = ""
+    let count = 0u64
+    for c in std.text.lower("$text ").chars() {
+        if std.text.is_alphanumeric(c) {
+            std.text.push_char(mut word, c)
+            count += 1
+        } else {
+            if count >= 3 && !common.contains(" $word ") && !words.contains(word) { words.push(word.clone()) }
+            word = ""
+            count = 0
+        }
+    }
+    move words
+}
+
+priv fn match_skill(items: Vec<std.json.Value>, question: str) -> Option<std.json.Value> {
+    if question.starts_with("/") {
+        for item in items {
+            let prefix = "/${value(item, "name")}"
+            if !skill_flag(item, "approved") || !question.starts_with(prefix) { continue }
+            if question.len() == prefix.len() || std.text.is_ascii_space(question.byte(prefix.len())) { return .Some(item.clone()) }
+        }
+        return .None
+    }
+    let words = skill_terms(question)
+    let best = 1u64
+    let selected: Option<std.json.Value> = .None
+    for item in items {
+        if !skill_flag(item, "approved") || skill_flag(item, "manualOnly") || !skill_flag(item, "automatic") { continue }
+        let names = skill_terms(value(item, "name"))
+        let terms = skill_terms(value(item, "description"))
+        let score = 0u64
+        for word in words {
+            if names.contains(word) { score += 2 }
+            else if terms.contains(word) { score += 1 }
+        }
+        if score > best { selected = .Some(item.clone()); best = score }
+        else if score == best { selected = .None }
+    }
+    move selected
+}
+
+// The guest already has built-ins. Replacing this list also retires stale
+// workspace overrides. The provider sees only the locally selected skill.
+priv fn workspace_skills(items: Vec<std.json.Value>) -> str {
+    let skills = Vec.new<std.json.Value>()
+    for item in items {
+        if !skill_flag(item, "approved") || skill_flag(item, "builtIn") { continue }
+        let skill = json("{}")
+        for key in ["name", "description", "instructions", "automatic"] { put(mut skill, key, prop(item, key)) }
+        skills.push(move skill)
+    }
+    "{\"skills\":${std.json.encode(skills)}}"
+}
+
+priv fn agent_catalog(root: str, home: str) -> Option<SkillCatalog> needs { std.sys.Fs, std.sys.Process } {
+    if home.is_empty() { return .None }
+    let key = project_identity(root) ?? return .None
+    let bundled = json(resource("skills.json", 262144) ?? return .None)
+    skill_catalog(root, home, key, bundled)
+}
+
+priv fn skill_replay(ctx: AgentContext, item: std.json.Value) -> str {
+    let name = value(item, "name")
+    if !ctx.question.is_empty() {
+        return std.json.encode(Answer { pauseScan: .None, answer: "Select the target clip and send /$name by itself to replay the saved steps.", edits: [] })
+    }
+    for clip in ctx.clips {
+        if !(clip.kind is "video" | "image") { continue }
+        if ctx.selected is .Some(id) {
+            if clip.id != id { continue }
+        } else if ctx.playhead < clip.start || ctx.playhead >= clip.start+clip.frames { continue }
+        if ctx.reference.is_some() && !requested_target(ctx, clip.id) { break }
+        let edits = std.json.decode<Vec<std.json.Value>>(prop(prop(item, "recipe"), "steps").encode()) ?? break
+        for edit in mut edits { put(mut edit, "id", string(clip.id)) }
+        return std.json.encode(Answer { pauseScan: .None, answer: "Review /$name on this clip.", edits: move edits })
+    }
+    r#"{"answer":"Select a picture or video clip.","edits":[]}"#
+}
+
+priv enum ResolvedRequest {
+    Reply { raw: str }
+    Plan { p: Project, ctx: AgentContext, names: Option<NameApproval> }
+}
+
+@derive(Copy, Eq)
+priv enum RequestTarget { Broker, Ollama, Remote }
+
+priv fn resolve_request(raw: str, fresh: Option<SkillCatalog>, target: RequestTarget = .Ollama) -> Option<ResolvedRequest> {
+    let input = json(raw)
+    if target != .Broker && prop(input, "skillDraft").as_bool().is_some() { return draft_request(input) }
+    if target != .Broker && (prop(input, "webChoice").as_bool().is_some() || prop(input, "webSource").is_object()) {
+        return research_request(input)
+    }
+    let optional: Vec<str> = match target {
+        .Broker => ["selected", "priorTrim", "referenceId"],
+        .Ollama => ["selected", "referenceId", "memory", "inspection", "animation", "composition"],
+        .Remote => ["selected", "names", "referenceId", "memory", "inspection", "animation", "composition"],
+    }
+    if !unique_keys(input) || !shape(input, ["revision","question","batch","frame","project","skillStamp"], optional) { return .None }
+    let q = std.json.decode<Question>(raw) ?? return .None
+    if q.memory is .Some(m) && !valid_chat_context(m) { return .None }
+    if q.revision < 1 || q.question.trim().is_empty() || q.question.len() > 2000 || requests_skill(q.question) { return .None }
+    // Bind even a plain request. A newly enabled match must never add
+    // instructions the person didn't see, or turn a question into a replay.
+    let .Some(catalog) = fresh else { return .Some(.Reply { raw: SKILLS_CHANGED }) }
+    if q.skillStamp != catalog.stamp { return .Some(.Reply { raw: SKILLS_CHANGED }) }
+    let doc = document(prop(input, "project").encode()) ?? return .None
+    let p = project(doc) ?? return .None
+    let hidden = Vec.new<u64>()
+    for i in 0..doc.assets.len() {
+        if !(prop(doc.assets[i], "timelineOnly").as_bool() ?? false) { continue }
+        if q.referenceId is .Some(id) && p.assets[i].id == id { return .None }
+        hidden.push(i)
+    }
+    if q.names is .Some(grant) {
+        if target != .Remote || grant.names.is_empty() || grant.names != media_names(p.assets) ||
+            !shape(prop(input, "names"), ["key","remembered","names"], []) {
+            return .Some(.Reply { raw: SHARING_CHANGED })
+        }
+    }
+    let guidance = match_skill(catalog.items, q.question)
+    if q.composition is .Some(brief) {
+        if guidance.is_some() || q.referenceId.is_some() || q.inspection.is_some() || q.animation.is_some() ||
+            q.memory.is_some() || q.names.is_some() || scene_mode(q.question, brief).is_none() { return .None }
+        let ctx = scene_context(q.question, p.cut.portrait, brief)
+        return .Some(.Plan { p: move p, ctx: move ctx, names: .None })
+    }
+    if guidance.is_none() && q.question.starts_with("/") {
+        return .Some(.Reply { raw: r#"{"answer":"Unknown skill. Check Agent Settings.","edits":[]}"# })
+    }
+    let ctx = agent_context(p, q.question, q.frame, q.selected, q.batch, guidance, q.referenceId, q.memory) ?? return .None
+    if q.priorTrim is .Some(prior) {
+        if target != .Broker || guidance.is_some() || q.referenceId.is_some() { return .None }
+        let reply = corrected_answer(p, q.question, prior) ?? return .None
+        return .Some(.Reply { raw: std.json.encode(reply) })
+    }
+    if target == .Broker && q.referenceId.is_none() && audio_targets(p, q.question, q.selected, q.batch, guidance) is .Some(ids) {
+        return .Some(.Reply { raw: audio_reply(ids) })
+    }
+    if target == .Broker && guidance.is_none() && opening_command(q.question) is .Some(command) {
+        let answer = opening_reply(p, q.question, q.selected, q.frame, q.referenceId, command)
+        return .Some(.Reply { raw: std.json.encode(answer) })
+    }
+    if target == .Broker && guidance.is_none() && asset_insert(p, q.question, q.referenceId, hidden) is .Some(answer) {
+        return .Some(.Reply { raw: std.json.encode(answer) })
+    }
+    if target == .Broker && guidance.is_none() && q.referenceId.is_none() && direct_trim(p, q.question, q.frame, q.selected) is .Some(trim) {
+        return .Some(.Reply { raw: trim_reply(p, trim) })
+    }
+    if guidance is .Some(item) && prop(item, "recipe").is_object() {
+        return .Some(.Reply { raw: skill_replay(ctx, item) })
+    }
+    if q.animation is .Some(brief) {
+        if q.inspection.is_some() || !valid_animation(p, ctx, brief, q.batch) { return .None }
+        for i in hidden { if p.assets[i].id == brief.source { return .None } }
+        ctx.animation = .Some(brief.clone())
+    } else if q.inspection is .Some(report) {
+        let i = visual_index(p, q.question, q.selected, q.batch, q.frame, q.referenceId) ?? return .None
+        let c = p.cut.clips[i]
+        if c.frames > 300 || inspection_summary(report, p.cut.portrait).is_none() { return .None }
+        let .Some(regions) = visual_regions(ctx.question, p.cut.portrait, report) else {
+            let reason = if report.ocr { "I couldn't tell which words to remove." } else { "Text detection is unavailable." }
+            return .Some(.Reply { raw: std.json.encode(Answer { answer: "$reason Where in the picture is the text? Describe the area to edit, for example: Edit: hide the text in the upper left.", edits: [], pauseScan: .None }) })
+        }
+        let inspection = report.clone()
+        let matched = !regions.is_empty()
+        if matched { inspection.boxes = move regions }
+        ctx.visual = .Some(VisualContext { clipId: c.id.clone(), frames: c.frames, matched, inspection: move inspection })
+    } else if visual_intent(ctx.question) {
+        return .Some(.Reply { raw: r#"{"answer":"Select one clip and send the visual request directly for local inspection.","edits":[]}"# })
+    }
+    .Some(.Plan { p: move p, ctx: move ctx, names: q.names.clone() })
+}
+
+// Local requests use the private broker even with a model configured.
+// It can propose audio extraction, a trim, placement or recipe but never run a model plan.
+priv fn offline_skill(b: Broker, command: str) needs { std.sys.Fs, std.sys.Env, std.sys.Process } {
+    let id = prop(json(command), "id").as_u64() ?? return
+    let file = "${b.session}/ask-$id"
+    let raw = bounded_file(file, 33554432) ?? ""
+    discard(file)
+    if raw.len() <= 4096 && (try std.json.decode<AgentSearch>(raw)) is .Ok(request) {
+        let answer = broker_search(b.speech, studio_home() ?? "", b.root, request)
+        let _ = write("${b.session}/reply-$id", answer)
+        return
+    }
+    let catalog = agent_catalog(b.root, studio_home() ?? "")
+    let answer = match move resolve_request(raw, catalog, .Broker) {
+        .Some(.Reply { raw: reply }) => move reply,
+        .Some(.Plan { .. }) => r#"{"answer":"This skill needs a model. Launch with --openclaw MODEL.","edits":[]}"#,
+        .None => r#"{"answer":"Could not review this skill. Check the current project.","edits":[]}"#,
+    }
+    let _ = write("${b.session}/reply-$id", answer)
+}

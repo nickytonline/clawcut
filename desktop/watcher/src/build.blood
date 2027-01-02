@@ -1,0 +1,92 @@
+namespace watcher
+
+priv struct Job { program: str, args: Vec<str>, cwd: str }
+
+priv fn command(job: Job) -> std.sys.Command {
+    let cmd = std.sys.command(job.program)
+    cmd.cwd = job.cwd.clone()
+    for arg in job.args { std.sys.arg(mut cmd, arg) }
+    move cmd
+}
+
+priv fn panels(root: str, bin: str) -> Option<Job> needs { std.sys.Env, std.sys.Process, std.sys.Stdio } {
+    let cwd = "$root/desktop"
+    let binary = "$bin/clawcut-panels"
+    if std.os.target() == .MacOs {
+        return .Some(Job { program: "clang", cwd, args: ["-Os", "-fobjc-arc", "-framework", "AppKit",
+            "-framework", "UniformTypeIdentifiers", "blood-macos/panels.m", "-o", binary] })
+    }
+    if std.os.target() == .Windows {
+        let windows = std.sys.Env.var_non_empty("SystemRoot") ?? return .None
+        let compiler = std.path.join_in(.Windows, windows, "Microsoft.NET\\Framework64\\v4.0.30319\\csc.exe")
+        return .Some(Job { program: compiler, cwd, args: [
+            "/nologo", "/optimize+", "/target:winexe", "/out:$binary.exe",
+            "/reference:System.Drawing.dll", "/reference:System.Windows.Forms.dll",
+            "/reference:Microsoft.VisualBasic.dll", "/reference:System.Runtime.Serialization.dll",
+            "blood-windows/Panels.cs",
+        ] })
+    }
+    let query = std.sys.command("pkg-config")
+    for flag in ["--cflags", "--libs", "gtk+-3.0", "json-c"] { std.sys.arg(mut query, flag) }
+    let flags = std.sys.Process.run(query) catch {
+        _ => {
+            std.sys.Stdio.eprintln("Install pkg-config, libgtk-3-dev and libjson-c-dev for native dialogs.")
+            return .None
+        }
+    }
+    let args: Vec<str> = ["-Os", "blood-linux/panels.c", "-o", binary]
+    for flag in flags.stdout.trim().split(" ") { if !flag.is_empty() { args.push(flag.clone()) } }
+    args.push("-lm")
+    .Some(Job { program: "cc", cwd, args })
+}
+
+priv fn executable(name: str) -> str { if std.os.target() == .Windows { "$name.exe" } else { name.clone() } }
+
+priv fn frame_file(home: str, n: u64) -> str {
+    let ext = if std.os.target() == .MacOs { "dylib" } else { "so" }
+    "$home/frame-$n.$ext"
+}
+
+// Every host gets a new out/ directory. Keep the running editor and its workers
+// intact until compilation succeeds, including on systems that lock open files.
+priv fn plan(s: Session, scope: Scope) -> Option<Vec<Job>>
+    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Stdio } {
+    let jobs = Vec.new<Job>()
+    let root = s.root.clone()
+    let source = "$root/blood"
+    if scope == .Frame {
+        jobs.push(Job { program: "blood", cwd: source, args: ["--frozen", "build", "dev.frame", "--dev",
+            "--all-errors", "--emit", "dylib", "--state-type", "dev.Frame", "-o", frame_file(s.home, s.generation)] })
+        return .Some(move jobs)
+    }
+    let base = "${s.dir}/${s.generation}"
+    let bin = "$base/out"
+    std.sys.Fs.make_dir_all(bin) ?? return .None
+    if !resources(root, bin) { return .None }
+    if scope == .Resources {
+        for worker in ["preview", "transcripts", "artwork"] {
+            let name = executable("clawcut-$worker")
+            jobs.push(Job { program: "blood", cwd: source.clone(), args: [
+                "--frozen", "build", "$worker.main", "--release", "--opt", "s", "-o", "$bin/$name",
+            ] })
+        }
+        jobs.push(Job { program: executable("$bin/clawcut-artwork"), cwd: root.clone(),
+            args: ["blood/studio/icons.png", "blood/studio/icons.json", bin.clone()] })
+        jobs.push(panels(root, bin) ?? return .None)
+        if std.os.target() == .Linux {
+            jobs.push(Job { program: "sh", cwd: source.clone(), args: ["pkg/atspi/build.sh", bin.clone()] })
+        }
+    } else {
+        for name in ["icons.json", "icons.rgba", executable("clawcut-panels"), executable("clawcut-preview"),
+            executable("clawcut-transcripts")] {
+            if !copy("${s.active}/$name", "$bin/$name") { return .None }
+        }
+        if std.os.target() == .Linux && !copy("${s.active}/libblood-atspi.so", "$bin/libblood-atspi.so") { return .None }
+    }
+    let args: Vec<str> = ["--frozen", "build", "dev.main", "--dev", "--all-errors"]
+    if std.os.target() != .Windows { args.push("--export-rt") }
+    args.push("-o")
+    args.push(executable("$bin/Clawcut"))
+    jobs.push(Job { program: "blood", cwd: source, args })
+    .Some(move jobs)
+}

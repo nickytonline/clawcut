@@ -1,0 +1,62 @@
+namespace studio
+
+// The same resolver runs before disclosure and in the project broker.
+// No frames are analyzed. A hold is a reversible suggestion.
+priv enum Opening { Clear, Trial, Hold { frames: i64 } }
+
+priv fn opening_command(question: str) -> Option<Opening> {
+    let text = command_text(question).replace("’", "'")
+    if !text.contains("frame") && !text.contains("opening") && !text.contains("intro") &&
+        !text.contains("start") && !text.contains("beginning") { return .None }
+    if intent(text, r#"\b(?:do not|don't|never|no edits|not|avoid|unless|what if|instead|notes?|captions?|should|explain|why|how)\b"#) { return .None }
+    if intent(text, r#"\b(?:audio|sound|music|voice|volume|timing|silence|end|last)\b"#) &&
+        !intent(text, r#"\b(?:keep|preserve|unchanged|without)\b"#) { return .None }
+    if intent(text, r#"^(?:clear|remove|reset) (?:the )?opening hold\b"#) { return .Some(.Clear) }
+    if !intent(text, r#"\b(?:intro|opening|start|beginning|first|initial)\b"#) { return .None }
+    let frames = intent(text, r#"\bframes?\b"#)
+    let hold = frames && intent(text, r#"^(?:hold|freeze|use)\b"#)
+    let issue = intent(text, r#"\b(?:cut off|clipped|cropped|cutting off|partially hidden)\b"#)
+    let fix = intent(text, r#"^(?:fix|repair|correct)\b"#)
+    if !hold && !(fix && (issue || intent(text, r#"\b(?:opening|initial|first) (?:few )?frames?\b"#))) &&
+        !(issue && frames && !question.contains("?")) { return .None }
+    if trim_match(text, r#"\bframe\s*#?(-?\d+(?:\.\d+)?)\b|(-?\d+(?:\.\d+)?)\s+frames?\b"#) is .Some((a, b)) {
+        return .Some(.Hold { frames: std.num.parse_i64(if a.is_empty() { b } else { a }) ?? -1 })
+    }
+    if hold { .Some(.Hold { frames: -1 }) } else { .Some(.Trial) }
+}
+
+priv fn opening_target(p: Project, text: str, selected: Option<str>, frame: i64, reference: Option<str>) -> Option<u64> {
+    let named = named_clips(p, text)
+    if reference.is_some() || !named.is_empty() {
+        let matches = Vec.new<u64>()
+        for i in 0..p.cut.clips.len() {
+            let c = p.cut.clips[i]
+            if !(if reference.is_some() { c.asset == reference } else { named.contains(c.id) }) { continue }
+            if selected is .Some(id) && c.id == id { return .Some(i) }
+            matches.push(i)
+        }
+        return if matches.len() == 1 { .Some(matches[0]) } else { .None }
+    }
+    if intent(std.text.lower(text), r#"\b(?:intro|first (?:video )?clip)\b"#) {
+        for i in 0..p.cut.clips.len() { if p.cut.clips[i].track == "video" { return .Some(i) } }
+        return .None
+    }
+    trim_target(p, if selected.is_some() { "selected clip" } else { "clip at the playhead" }, frame, selected)
+}
+
+priv fn opening_reply(p: Project, text: str, selected: Option<str>, frame: i64, reference: Option<str>, command: Opening) -> Answer {
+    let clarify = Answer { answer: "Select one video clip with at least two frames to repair its opening.", edits: [], pauseScan: .None }
+    let .Some(index) = opening_target(p, text, selected, frame, reference) else { return move clarify }
+    let clip = p.cut.clips[index]
+    let a = clawcut.source_index(p.assets).get(clip.asset ?? "") ?? return move clarify
+    if p.assets[a].kind != "video" || clip.frames < 2 && !(command is .Clear) { return move clarify }
+    let limit = std.num.min(30i64, clip.frames-1)
+    let n = match command { .Clear => 0i64, .Trial => std.num.min(3i64, limit), .Hold { frames } => frames }
+    if !(command is .Clear) && (n < 1 || n > limit) {
+        return Answer { answer: "Choose a whole frame from 1 to $limit in this clip. Frame 0 is the original opening.", edits: [], pauseScan: .None }
+    }
+    let edit = json("{\"op\":\"holdOpening\",\"id\":${std.json.encode(clip.id)},\"frames\":$n}")
+    let action = if n == 0 { "Restore the original opening video." }
+        else { "Try holding frame $n at the start. This briefly freezes the whole picture. Compare both versions before applying." }
+    Answer { answer: "$action Audio and timing stay unchanged.", edits: [move edit], pauseScan: .None }
+}

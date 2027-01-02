@@ -1,0 +1,284 @@
+namespace studio
+
+priv const STINGER_DRAFT: str = r#"{"name":"short-stinger","description":"Make a short intro","instructions":"Choose a still. Ask for the timing. Preview the result before adding it."}"#
+
+test "skill draft requests show instructions for review without performing the workflow" {
+    for question in ["Save that as a stinger skill.", "Could you turn our intro workflow into a skill?"] {
+        let .Some(s) = example() else { assert false; return }
+        s.panel = .Chat
+        s.model = "fixture:local"
+        s.composer = loaded_skills([])
+        act(mut s,.Question { text:question.clone() })
+        let route = draft_route(s)
+        let .Some(ctx) = preview_context(s,route) else { assert false; return }
+        assert planner_system(ctx).contains("Markdown")
+        act(mut s,.Ask)
+        let .Queued { id, revision, .. } = s.chat else { assert false; return }
+        let .Some(choice) = planner_decision(ctx,s.project,STINGER_DRAFT) else { assert false; return }
+        let .Finish { reply } = choice.step else { assert false; return }
+        s.chat = .Waiting { id,revision,since:0 }
+        received(mut s,id,reply)
+        assert s.dialogue.turns[0].result is .Some(.Answer { text, .. }) && text.contains("Choose a still")
+        assert s.work is .Idle && s.review is .Idle && s.past.is_empty() && s.rev == revision
+    }
+}
+
+test "skill drafts require an explicit request and reject tools, actions and unknown fields" {
+    for text in ["How do I create a stinger skill?", "Do not create a skill.", "Please don't make this a skill.",
+        "Create an intro instead of a skill.", "Make this shorter, not a skill.", "Summarize this cut.", "/stinger"] {
+        assert !requests_skill(text)
+    }
+    let .Some(s) = example() else { assert false; return }
+    s.panel = .Chat
+    s.model = "local"
+    s.composer = loaded_skills([])
+    s.question.set("Please draft a skill for importing a clip from https://example.org")
+    assert draft_route(s) is .DraftSkill
+    let input = std.json.encode(draft_prompt(s))
+    assert resolve_request(input,.None,.Broker).is_none()
+    for extra in ["project","names","referenceId","animation","webChoice","skillStamp"] {
+        let bad = json(input)
+        put(mut bad,extra,string("unused"))
+        assert resolve_request(bad.encode(),.None).is_none()
+    }
+    let .Some(.Plan { p,ctx,names:.None }) = resolve_request(input,.None) else { assert false; return }
+    assert p.assets.is_empty() && p.cut.clips.is_empty() && provider_context(ctx) == input
+    assert prop(json(model_body(ctx,"qwen3:8b")),"response_format") == json(DRAFT_FORMAT)
+    for bad in [r#"{"tool":"media__list_assets","arguments":{}}"#,r#"{"answer":"Changed it","edits":[]}"#,
+        STINGER_DRAFT.replace("short-stinger","../path"),STINGER_DRAFT.replace("Choose","---\nChoose"),
+        STINGER_DRAFT.replace("Choose","```python"),STINGER_DRAFT.replace("{",r#"{"recipe":{},"#),
+        STINGER_DRAFT.replace("{",r#"{"name":"duplicate","#)] {
+        assert planner_decision(ctx,p,bad).is_none()
+    }
+    ask(mut s)
+    let .Queued { id, revision, .. } = s.chat else { assert false; return }
+    s.chat = .Waiting { id,revision,since:0 }
+    received(mut s,id,r#"{"answer":"Changed it","edits":[{"op":"portrait","portrait":true}]}"#)
+    assert s.dialogue.turns[0].result is .Some(.Failed { .. }) && s.dialogue.turns[0].offer is .None
+    assert s.work is .Idle && s.review is .Idle && s.past.is_empty()
+}
+
+priv fn skill_for_review() -> Option<Editor> {
+    let s = example() ?? return .None
+    s.panel = .Chat
+    s.worker = .Running
+    s.model = "local"
+    s.composer = loaded_skills([])
+    s.question.set("Save that as a stinger skill.")
+    ask(mut s)
+    let .Queued { id, revision, .. } = s.chat else { return .None }
+    s.chat = .Waiting { id,revision,since:0 }
+    received(mut s,id,STINGER_DRAFT)
+    .Some(move s)
+}
+
+test "skill draft review buttons preserve the timeline, unsent text and originating chat" {
+    for theme in ["dark","light"] {
+        let .Some(s) = skill_for_review() else { assert false; return }
+        s.theme = theme.clone()
+        let frame = s.frame
+        let cut = std.json.encode(s.project.cut)
+        let scene = ui.Scene.open<Action>(4096,1000.0,650.0)
+        scene.prefer(.Instant)
+        let sh = ui.FakeShell {}
+        let row = chat_details_id().child("turn-1").child("skill")
+        let save = row.child("save").child("hit")
+        let dismiss = row.child("dismiss").child("hit")
+        act(mut s,.NewChat)
+        act(mut s,.DecideSkill { id:1,decision:.Save })
+        assert s.work is .Idle && s.dialogue.turns.is_empty()
+        act(mut s,.ChatHistory)
+        act(mut s,.OpenChat { id:1 })
+        s.question.set("Keep my new question")
+        let _ = scene.step_with(s,mut sh,ui.OutlineText {},screen)
+        let _ = follow_chat(mut scene,mut s)
+        scene.invalidate()
+        let _ = scene.step_with(s,mut sh,ui.OutlineText {},screen)
+        let .Some(viewport) = scene.rect_of(chat_details_id()) else { assert false; return }
+        let .Some(hit) = scene.rect_of(save) else { assert false; return }
+        assert hit.y >= viewport.y && hit.y+hit.h <= viewport.y+viewport.h+1.0 && hit.x+hit.w <= viewport.x+viewport.w
+        if theme == "dark" {
+            setup_click(mut scene,mut s,dismiss)
+            assert s.dialogue.turns[0].offer is .Dismissed
+            act(mut s,.DecideSkill { id:1,decision:.Save })
+            assert s.work is .Idle
+        } else {
+            for _ in 0..140 {
+                if scene.focused() == save { break }
+                scene.input_with(mut s,.Key { key:.Tab },screen,handle)
+                let _ = scene.step_with(s,mut sh,ui.OutlineText {},screen)
+            }
+            assert scene.focused() == save
+            scene.input_with(mut s,.Key { key:.Space },screen,handle)
+            let .SkillsQueued { job,turn:.Some(1) } = s.work else { assert false; return }
+            assert prop(json(job),"draft") == json(STINGER_DRAFT)
+            act(mut s,.DecideSkill { id:1,decision:.Dismiss })
+            act(mut s,.NewChat)
+            assert s.dialogue.turns[0].offer is .Review { .. }
+            finish_skills(mut s,SKILLS_CHANGED)
+            assert s.work is .Idle && s.dialogue.turns[0].offer is .Failed { .. }
+            s.composer = loaded_skills([])
+            act(mut s,.DecideSkill { id:1,decision:.Save })
+            assert s.work is .Idle
+            scene.invalidate()
+            let _ = scene.step_with(s,mut sh,ui.OutlineText {},screen)
+            let _ = follow_chat(mut scene,mut s)
+            setup_click(mut scene,mut s,save)
+            assert saving_turn(s.work) == .Some(1)
+            let item = json(STINGER_DRAFT)
+            for key in ["approved","manualOnly","automatic","shared"] {
+                put(mut item,key,json(if key is "approved" | "manualOnly" { "true" } else { "false" }))
+            }
+            let stamp = skill_stamp("project",[item.clone()])
+            finish_skills(mut s,"{\"stamp\":\"$stamp\",\"message\":\"Saved\",\"items\":[${item.encode()}]}")
+            assert s.work is .Idle && s.dialogue.turns[0].offer is .Installed
+            assert match_skill([item.clone()],"Make a short intro").is_none()
+            assert match_skill([item.clone()],"/short-stinger").is_some()
+        }
+        assert s.frame == frame && std.json.encode(s.project.cut) == cut && s.past.is_empty()
+        assert s.question.value == "Keep my new question"
+        scene.invalidate()
+        let _ = scene.step_with(s,mut sh,ui.OutlineText {},screen)
+        assert scene.rect_of(save).is_none() && scene.rect_of(dismiss).is_none()
+    }
+}
+
+test "skill draft cancellation, late replies, stale cuts and changed requests never offer a save" {
+    for cause in ["cancel","cut","model","request"] {
+        let .Some(s) = example() else { assert false; return }
+        s.model = "local"
+        s.composer = loaded_skills([])
+        s.question.set("Generate a skill from this.")
+        ask(mut s)
+        let .Queued {id,revision,..} = s.chat else { assert false; return }
+        s.chat = .Waiting { id,revision,since:0 }
+        received(mut s,id+1,STINGER_DRAFT)
+        assert s.dialogue.turns[0].result.is_none()
+        if cause == "cancel" { act(mut s,.CancelQuestion) }
+        if cause == "cut" { s.rev += 1 }
+        if cause == "model" { s.model = "other" }
+        if cause == "request" { s.dialogue.turns[0].question = "Save my steps as another skill." }
+        received(mut s,id,STINGER_DRAFT)
+        if cause == "cancel" { assert s.dialogue.turns.is_empty() && s.chat is .Cancelling { local:false,.. } }
+        else { assert s.dialogue.turns[0].result is .Some(.Failed { .. }) && s.dialogue.turns[0].offer is .None }
+        assert s.past.is_empty() && s.work is .Idle && !s.question.value.is_empty()
+    }
+}
+
+test "skill draft long instructions remain scrollable and the reviewed text reaches Save in each dock" {
+    for dock in [Dock.Right,.Left,.Above] {
+        let .Some(s) = example() else { assert false; return }
+        s.worker = .Running
+        s.panel = .Chat
+        s.workspace.dock = dock
+        s.workspace.agent = 310.0
+        s.model = "local"
+        s.composer = loaded_skills([])
+        s.question.set("Save this workflow as a skill.")
+        act(mut s,.Ask)
+        let .Queued {id,revision,..} = s.chat else { assert false; return }
+        let draft = json(STINGER_DRAFT)
+        let steps = ""
+        for i in 0..100 { steps.push("Step $i. Preview before adding this clip to the timeline.\n") }
+        steps.push("Keep the source.")
+        put(mut draft,"instructions",string(steps))
+        s.chat = .Waiting {id,revision,since:0}
+        received(mut s,id,draft.encode())
+        let scene = ui.Scene.open<Action>(4096,1120.0,720.0)
+        scene.prefer(.Instant)
+        let sh = ui.FakeShell {}
+        let details = chat_details_id(dock)
+        let save = details.child("turn-1").child("skill").child("save").child("hit")
+        let _ = scene.step_with(s,mut sh,ui.OutlineText {},screen)
+        let _ = follow_chat(mut scene,mut s)
+        scene.invalidate()
+        let _ = scene.step_with(s,mut sh,ui.OutlineText {},screen)
+        let .Some(view) = scene.rect_of(details) else { assert false; return }
+        let .Some(hit) = scene.rect_of(save) else { assert false; return }
+        assert scene.scroll_of(details) > 0.0 && hit.y >= view.y && hit.y+hit.h <= view.y+view.h+1.0
+        assert hit.x >= view.x && hit.x+hit.w <= view.x+view.w
+        setup_click(mut scene,mut s,save)
+        let .SkillsQueued {job,turn:.Some(1)} = s.work else { assert false; return }
+        assert prop(json(job),"draft") == draft && s.past.is_empty()
+    }
+}
+
+test "skill draft review blocks duplicate names and a full catalog before sending a save" {
+    let .Some(s) = skill_for_review() else { assert false; return }
+    let taken = json(STINGER_DRAFT)
+    put(mut taken,"instructions",string("Other instructions"))
+    s.composer = loaded_skills([taken.clone()])
+    act(mut s,.DecideSkill { id:1,decision:.Save })
+    assert s.work is .Idle && s.dialogue.turns[0].offer is .Review { .. }
+    let items = Vec.new<std.json.Value>()
+    for i in 0..24 {
+        put(mut taken,"name",string("existing-$i"))
+        items.push(taken.clone())
+    }
+    s.composer = loaded_skills(items)
+    act(mut s,.DecideSkill { id:1,decision:.Save })
+    assert s.work is .Idle
+    act(mut s,.DecideSkill { id:1,decision:.Dismiss })
+    assert s.dialogue.turns[0].offer is .Dismissed
+}
+
+test "skill draft approval is bound to the displayed text and a single current job" {
+    let .Some(s) = skill_for_review() else { assert false; return }
+    let turn = s.dialogue.turns[0].clone()
+    s.dialogue.turns[0].result = .Some(.Answer {text:"Other instructions", kind:.Operation})
+    act(mut s,.DecideSkill { id:1, decision:.Save })
+    assert s.work is .Idle
+    s.dialogue.turns[0] = move turn
+    act(mut s,.DecideSkill { id:1, decision:.Save })
+    provide { std.sys.MemFs, std.sys.Random.Fixed } {
+        assert saving_turn(s.work) == .Some(1)
+        let old = "old-job"
+        s.work = .SkillsPending { id:old.clone(), since:100, turn:.Some(1) }
+        skills_io(mut s,".",300_000_000_101)
+        assert s.work is .Idle && s.dialogue.turns[0].offer is .Failed { .. }
+        assert take("./stop-$old").is_some()
+        assert write("./done-$old",STINGER_DRAFT)
+        s.composer = loaded_skills([])
+        act(mut s,.DecideSkill {id:1,decision:.Retry})
+        skills_io(mut s,".",300_000_000_102)
+        let .SkillsPending { id,turn:.Some(1),.. } = s.work else { assert false; return }
+        assert take("./work-$id").is_some()
+        skills_io(mut s,".",300_000_000_103)
+        assert s.work is .SkillsPending { id:current,.. } && current != old
+        s.worker = .Stopped
+        skills_io(mut s,".",300_000_000_104)
+        assert s.work is .Idle && s.dialogue.turns[0].offer is .Failed { .. }
+    }
+}
+
+test "remote skill drafts confirm the exact discussion even with direct sending and remembered Media names" {
+    let .Some(s) = example() else { assert false; return }
+    s.model = "@chatgpt/gpt-5.6"
+    s.provider_tab = .ChatGPT
+    s.models = .Ready { names:[s.model.clone()] }
+    s.composer = loaded_skills([])
+    s.panel = .Chat
+    s.sharing = .Ready { prefs:SharingPrefs { key:skill_stamp("test",[]), direct:true, project:true } }
+    s.dialogue.turns.push(ChatTurn { id:1, question:"Can we shorten the intro?",source:.Model {name:"local"},
+        result:.Some(.Answer {text:"Aim for a few seconds.",kind:.Discussion}) })
+    s.sequence = 1
+    s.question.set("Can you turn that into a reusable skill?")
+    ask(mut s)
+    let .Confirming { draft } = s.disclosure else { assert false; return }
+    let input = draft.skill_prompt.clone()
+    assert draft.names.is_none() && input.contains("Aim for a few seconds.")
+    assert !input.contains("project") && !input.contains("clips") && !input.contains("assets")
+    assert resolve_request(input,.None,.Remote).is_some()
+    s.dialogue.turns[0].shared_names = true
+    act(mut s,.Sharing {event:.Send})
+    let .Confirming { draft: next } = s.disclosure else { assert false; return }
+    assert s.chat is .Idle && !next.skill_prompt.contains("Aim for a few seconds.")
+    let reviewed = next.skill_prompt.clone()
+    act(mut s,.Sharing {event:.Cancel})
+    assert s.disclosure is .Editing && s.chat is .Idle && s.dialogue.turns.len() == 1
+    ask(mut s)
+    act(mut s,.Sharing {event:.Send})
+    assert s.chat is .Queued { names:.None,memory:.None,.. }
+    let .Drafting { prompt,.. } = s.dialogue.turns[1].source else { assert false; return }
+    assert std.json.encode(prompt) == reviewed
+}

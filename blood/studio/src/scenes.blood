@@ -1,0 +1,123 @@
+namespace studio
+
+// The host prepares pixels for the disposable offline sandbox. No program,
+// shell command or FFmpeg option can be supplied by the guest. Its only
+// return channel here is a fixed number of RGB frames and optional mono PCM.
+priv fn render_still(size: Canvas) -> bool needs { std.sys.Fs, std.sys.Process } {
+    let data = std.sys.Fs.read_regular_bounded_nofollow("source.img", 16777216) ?? return false
+    let ext = still_type(data.view_of())
+    if ext.is_empty() || !single_image(data.view_of(), ext) { return false }
+    let reader = if ext == "jpg" { "jpeg_pipe" } else { "${ext}_pipe" }
+    let info = probe_info(probe_data("source.img", reader, reader), true) ?? return false
+    if info.width*info.height > 16000000 { return false }
+    let cmd = ffmpeg()
+    safe_input(mut cmd, reader, reader)
+    let graph = "color=c=0x151824:s=${size.w}x${size.h},format=rgb24[bg];[0:V:0]format=rgba,scale=${size.w}:${size.h}:force_original_aspect_ratio=decrease:flags=lanczos[src];[bg][src]overlay=(W-w)/2:(H-h)/2:format=rgb"
+    add_args(mut cmd, ["-i", "source.img", "-filter_complex", graph, "-frames:v", "1", "-pix_fmt", "rgb24", "-f", "rawvideo", "source.rgb"])
+    capture_bytes(cmd, 65536).is_some()
+}
+
+priv fn render_clip(size: Canvas, path: str, raw: str) -> bool needs { std.sys.Fs, std.sys.Process } {
+    if !regular(path) || (std.sys.Fs.resolve(path) ?? "") != path { return false }
+    let data = json(raw)
+    put(mut data, "id", string("source"))
+    let c = std.json.decode<clawcut.Clip>(data.encode()) ?? return false
+    if c.frames < 1 || c.frames > 300 || c.offset < 0 || c.offset > 648000 || (c.openingHold ?? 0) > 648000 { return false }
+    let reader = reader_for(path) ?? return false
+    let kind = value(data, "kind")
+    if kind != (if reader.is_empty() { "video" } else { "image" }) { return false }
+    let cmd = ffmpeg()
+    safe_input(mut cmd, reader, CONTAINERS)
+    if kind == "image" { add_args(mut cmd, ["-loop", "1", "-framerate", "30"]) }
+    add_args(mut cmd, ["-i", path.clone(), "-map", "0:V:0", "-vf", picture_filter(c, size, 0), "-frames:v",
+        "${c.frames}", "-pix_fmt", "rgb24", "-f", "rawvideo", "source.rgb"])
+    if prop(data, "audio").as_bool() ?? false {
+        add_args(mut cmd, ["-map", "0:a:0", "-af", "${clawcut.audio_range(c.offset,c.frames)},asetpts=PTS-STARTPTS",
+            "-ac", "2", "-f", "s16le", "sound.raw"])
+    }
+    capture_bytes(cmd, 65536).is_some()
+}
+
+priv fn finish_scene(size: Canvas, sound: str) -> Option<str> needs { std.sys.Fs, std.sys.Process, std.sys.Env } {
+    let raw = std.sys.Fs.lstat("frames.raw") ?? return .None
+    let length = (size.frames*size.w*size.h*3).to_u64()
+    let audio = (size.frames*3200).to_u64()
+    if raw.kind != .File || raw.len != length+(if sound == "sound" { audio } else { 0u64 }) { return .None }
+    let inputs = ffmpeg()
+    add_args(mut inputs, ["-f", "rawvideo", "-pixel_format", "rgb24", "-video_size", "${size.w}x${size.h}",
+        "-framerate", "30", "-t", "${size.frames.to_f64()/30.0}", "-i", "frames.raw"])
+    match sound {
+        "sound" => add_args(mut inputs, ["-f", "s16le", "-ar", "48000", "-ac", "1", "-skip_initial_bytes", "$length", "-i", "frames.raw"]),
+        "original" => {
+            if !regular("sound.raw") { return .None }
+            add_args(mut inputs, ["-f", "s16le", "-ar", "48000", "-ac", "2", "-i", "sound.raw"])
+        },
+        "silent" => {},
+        _ => return .None,
+    }
+    for hardware in [true, false] {
+        if hardware && !hardware_encoder() { continue }
+        let cmd = inputs.clone()
+        encoder_args(mut cmd, size, hardware)
+        let file = if hardware { "hardware.mp4" } else { "video.mp4" }
+        add_args(mut cmd, ["-c:a", if sound == "original" { "alac" } else { "aac" }, "-movflags", "+faststart", file.clone()])
+        if capture_bytes(cmd, 65536).is_none() { continue }
+        let meta = probe_info(probe_data(file, "", CONTAINERS), false) ?? continue
+        if meta.width != size.w || meta.height != size.h || meta.frames != size.frames || meta.audio != (sound != "silent") { continue }
+        let check = ffmpeg()
+        add_args(mut check, ["-xerror", "-i", file.clone(), "-f", "null", "-"])
+        if capture_bytes(check, 65536).is_none() { continue }
+        if hardware { std.sys.Fs.rename(file, "video.mp4") catch { std.sys.IoError { .. } => return .None } }
+        let codec = if hardware { "h264_videotoolbox" } else { "libx264" }
+        return .Some("{\"renderer\":\"OpenShell\",\"codec\":\"$codec\"}")
+    }
+    .None
+}
+
+priv fn render_input(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Stdio } {
+    let portrait = args[2] == "portrait"
+    if !portrait && args[2] != "landscape" { return 2 }
+    let size = Canvas { w: if portrait { 720 } else { 1280 }, h: if portrait { 1280 } else { 720 }, frames: 1, fps: 30 }
+    if args[1] == "finish" && args.len() == 6 && args[4] == "pixels" {
+        size.frames = std.num.parse_i64(args[3]) ?? return 2
+        if size.frames < 1 || size.frames > 300 { return 2 }
+        return if emit(finish_scene(size, args[5]) ?? return 1) { 0 } else { 1 }
+    }
+    let ok = if args[1] == "clip" && args.len() == 5 {
+        size.frames = prop(json(args[4]), "frames").as_i64() ?? return 2
+        render_clip(size, args[3], args[4])
+    } else if args[1] == "canvas" && args.len() == 3 { render_still(size) } else { return 2 }
+    if ok && (std.sys.Fs.lstat("source.rgb") ?? return 1).len == (size.w*size.h*size.frames*3).to_u64() { 0 } else { 1 }
+}
+
+priv fn scene_job(folder: str) -> u8 needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Stdio, std.sys.Random, std.os.Libc, PipeInput } {
+    let root = std.sys.Fs.resolve(folder) ?? return 2
+    let cache = native_path(root, ".clawcut")
+    let temp = native_path(cache, "tmp")
+    if !subdir(cache) || !subdir(temp) { return 2 }
+    let request = std.sys.Stdio.read_all_bytes(4194304) ?? return 2
+    let job = json(request.into_str() ?? return 2)
+    if value(job, "op") == "prepare" {
+        let path = media_path(root, job) ?? return 2
+        if suffix(path) != "mp4" { return 2 }
+        let info = prepare_media(path, false, false) ?? return 1
+        let name = leaf_name(path).split(".")[0].clone()
+        let cmd = ffmpeg()
+        safe_input(mut cmd, "", CONTAINERS)
+        add_args(mut cmd, ["-i", path, "-vf", "scale=320:180:force_original_aspect_ratio=decrease", "-frames:v", "1", "$cache/$name.jpg"])
+        return if capture_bytes(cmd, 65536).is_some() && emit(std.json.encode(info)) { 0 } else { 1 }
+    }
+    if value(job, "op") != "preview" { return 2 }
+    let doc = checked_doc(root, prop(job, "project").encode()) ?? return 2
+    let p = project(doc) ?? return 2
+    let plan = clawcut.compile(p.cut.clips, p.assets)
+    if plan.duration <= 0 || plan.duration > 3000 || plan.clips.len() > 10 { return 2 }
+    for view in plan.clips {
+        if view.clip.track != "video" || view.clip.card.is_some() || view.clip.frames > 300 { return 2 }
+    }
+    let size = Canvas { w: if p.cut.portrait { 540 } else { 960 }, h: if p.cut.portrait { 960 } else { 540 },
+        fps: 30, frames: plan.duration }
+    let b = Broker { root, doc, session: temp.clone(), shared: [], library: "" }
+    let name = "${(std.Uuid.v4() ?? return 1).text().replace("-", "")}.mp4"
+    if render_movie(b, plan, size, temp, native_path(temp, name)) && emit(std.json.encode(name)) { 0 } else { 1 }
+}

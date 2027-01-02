@@ -59,14 +59,27 @@ def global_directory(override=None):
     return path.resolve(strict=True)
 
 
+def pick_folder(create):
+    from tkinter import Tk, filedialog
+    app = Tk()
+    app.withdraw()
+    try:
+        title = "Choose an empty project folder" if create else "Open project folder"
+        return filedialog.askdirectory(title=title, parent=app, mustexist=True)
+    finally:
+        app.destroy()
+
+
 def folder(name, create):
     path = Path(name).expanduser()
     if not path.is_absolute() or path.is_symlink() or path.parent == path:
         raise ValueError("Choose a local folder")
     path = path.parent.resolve(strict=True) / path.name
     if create:
-        path.mkdir(exist_ok=True)
-        if any(path.iterdir()) or not 1 <= len(path.name) <= 160:
+        if not 1 <= len(path.name.strip()) <= 100:
+            raise ValueError("Choose a project name of 1 to 100 characters")
+        path.mkdir(mode=0o700, exist_ok=True)
+        if any(path.iterdir()):
             raise ValueError("Choose an empty project folder")
         doc = dict(version=1, name=path.name, assets=[], clips=[], portrait=False, notes=[], markers=[])
         with (path/"project.json").open("x", encoding="utf8") as out:

@@ -1,0 +1,127 @@
+namespace studio
+
+// Only the local editor gets this snapshot. Bind settings edits and Agent
+// requests to the folder, reviewed instructions and grants, including automatic use.
+pub struct SkillCatalog { stamp: str, items: Vec<std.json.Value> }
+
+priv fn skill_stamp(key: str, items: Vec<std.json.Value>) -> str {
+    std.enc.hex_32(std.crypto.sha256("$key:${std.json.encode(items)}"))
+}
+
+priv fn skill_catalog(root: str, home: str, key: str, bundled: std.json.Value) -> Option<SkillCatalog> needs { std.sys.Fs } {
+    let items = installed_skills(root, home, key, bundled)
+    if project_identity(root) != .Some(key.clone()) { return .None }
+    .Some(SkillCatalog { stamp: skill_stamp(key, items), items: move items })
+}
+
+priv fn skill_snapshot(root: str, home: str, key: str, bundled: std.json.Value, message: str) -> str needs { std.sys.Fs } {
+    let SkillCatalog { stamp, items } = skill_catalog(root, home, key, bundled) ?? return SKILLS_CHANGED
+    "{\"stamp\":\"$stamp\",\"items\":${std.json.encode(items)},\"message\":${std.json.encode(message)}}"
+}
+
+priv const SKILLS_CHANGED: str = r#"{"error":"Skills changed. Reload and review the current instructions."}"#
+priv const SKILLS_FAILED: str = r#"{"error":"Could not save project skills. Reload to check the current list."}"#
+
+priv fn skill_grant(item: std.json.Value) -> std.json.Value {
+    let grant = json("{}")
+    put(mut grant, "name", prop(item, "name"))
+    put(mut grant, "digest", string(skill_digest(item)))
+    put(mut grant, "automatic", .Bool { value: skill_flag(item, "automatic") && !skill_flag(item, "manualOnly") })
+    if skill_flag(item, "shared") && !skill_flag(item, "builtIn") { put(mut grant, "shared", .Bool { value: true }) }
+    move grant
+}
+
+priv fn change_grant(mut item: std.json.Value, action: str) -> bool {
+    let approved = skill_flag(item, "approved")
+    let builtin = skill_flag(item, "builtIn")
+    match action {
+        "approve" => {
+            if approved || builtin { return false }
+            put(mut item, "approved", .Bool { value: true })
+        },
+        "automatic" | "shared" => {
+            if !approved || (action == "shared" && builtin) || (action == "automatic" && skill_flag(item, "manualOnly")) { return false }
+            let enabled = !skill_flag(item, action)
+            put(mut item, action, .Bool { value: enabled })
+        },
+        _ => return false,
+    }
+    true
+}
+
+// A job never supplies a host path. Only the system picker can authorize
+// import. Re-read the catalog after the picker returns and under the lock.
+priv fn skill_settings(b: Broker, job: std.json.Value, stop: str) -> str
+    needs { std.sys.Fs, std.sys.Env, std.sys.Random, std.sys.Process } {
+    let root = b.root
+    let key = project_identity(root) ?? return SKILLS_CHANGED
+    let home = studio_home() ?? return SKILLS_FAILED
+    let bundled = json(resource("skills.json", 262144) ?? return SKILLS_FAILED)
+    if shape(job, ["op"], []) { return skill_snapshot(root, home, key, bundled, "") }
+    let action = value(job, "action")
+    let drafting = action == "saveDraft"
+    if !unique_keys(job) || !shape(job, ["op", "action", "name", "stamp"], if drafting { ["draft"] } else { [] }) ||
+        drafting && !prop(job, "draft").is_object() { return SKILLS_FAILED }
+    let name = value(job, "name")
+    let picked = ""
+    if action == "add" {
+        picked = ask_panel(b.session, "skill") ?? return web_error("Could not open the skill picker.")
+        if picked.is_empty() { return skill_snapshot(root, home, key, bundled, "") }
+    } else if !skill_name(name) { return SKILLS_FAILED }
+
+    let permissions = native_path(home, "project-skills")
+    if !subdir(permissions) { return SKILLS_FAILED }
+    let file = native_path(permissions, "$key.json")
+    let lock = std.sys.Fs.open_mode_os(std.path.OsPath.from_str("$file.lock"), .ReadWriteCreateNoFollow, 0o600) ?? return SKILLS_FAILED
+    defer std.sys.Fs.close(move lock) catch { std.sys.IoError { .. } => {} }
+    std.sys.Fs.lock(lock, .ExclusiveNonBlocking) catch { std.sys.IoError { .. } => return SKILLS_CHANGED }
+    let items = installed_skills(root, home, key, bundled)
+    if project_identity(root) != .Some(key.clone()) || skill_stamp(key, items) != value(job, "stamp") ||
+        (std.sys.Fs.exists(stop) ?? true) { return SKILLS_CHANGED }
+
+    let dir = native_path(root, "skills")
+    let grants = Vec.new<std.json.Value>()
+    let changed = false
+    if drafting {
+        let draft = parse_draft(prop(job,"draft")) ?? return SKILLS_FAILED
+        if draft.name != name { return SKILLS_FAILED }
+        if items.len() >= 24 { return web_error("A project can have up to 24 skills.") }
+        for item in items {
+            if value(item,"name") == name { return web_error("This skill already exists. Ask for a different name.") }
+        }
+        let added = install_draft(dir, draft, stop)
+        if value(added,"name") != name { return added.encode() }
+        grants.push(skill_grant(added))
+        changed = true
+    } else if action == "add" {
+        if items.len() >= 24 { return web_error("A project can have up to 24 skills.") }
+        let added = import_skill(dir, picked, stop)
+        if std.os.target() == .MacOs && value(added, "error") == CLOUD_SKILL &&
+            ask_panel(b.session, "downloadSkill", picked) == .Some("yes") {
+            added = import_skill(dir, picked, stop)
+        }
+        if !skill_name(value(added, "name")) { return added.encode() }
+        name = value(added, "name")
+        grants.push(skill_grant(added))
+        changed = true
+    }
+    for item in mut items {
+        if value(item, "name") == name {
+            if action == "add" { continue }
+            if action == "remove" {
+                let path = native_path(dir, name)
+                if skill_flag(item, "builtIn") || (std.sys.Fs.resolve(path) ?? "") != path { return SKILLS_CHANGED }
+                if ask_panel(b.session, "trashSkill", path) != .Some("yes") { return web_error("Could not move the skill to Trash.") }
+                changed = true
+                continue
+            }
+            if !change_grant(mut item, action) { return SKILLS_CHANGED }
+            changed = true
+        }
+        if skill_flag(item, "approved") { grants.push(skill_grant(item)) }
+    }
+    if !changed || project_identity(root) != .Some(key.clone()) { return SKILLS_CHANGED }
+    if !replace_permission(file, std.json.encode(grants)) { return SKILLS_FAILED }
+    let message = match action { "remove" => "Removed /$name.", "add" => "Added /$name.", _ => "Saved /$name." }
+    skill_snapshot(root, home, key, bundled, message)
+}

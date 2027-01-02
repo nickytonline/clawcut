@@ -1,0 +1,103 @@
+namespace studio
+
+priv fn network_snapshot(approved: bool, rules: Vec<DomainRule>) -> str {
+    std.json.encode(NetworkSnapshot { stamp: std.enc.hex_32(std.crypto.sha256("files")), approved, rules: rules.clone() })
+}
+
+test "Agent Network keeps drafts across MCP, saves scoped rules and discards unsaved changes" {
+    let .Some(s) = example() else { assert false; return }
+    s.connected = false
+    s.question.set("Review this clip")
+    let scene = ui.Scene.open<Action>(4096, 1120.0, 720.0)
+    scene.prefer(.Instant)
+    let root = ui.Id.root().child("workspace")
+    let paper = root.child("setup").child("paper")
+    let tab = paper.child("tabs").child("Network")
+    let sites = paper.child("network")
+    let actions = paper.child("actions")
+    setup_click(mut scene, mut s, root.child("editor").child("workspace").child("agent").child("head").child("settings"))
+    act(mut s, network_event(.Host { text: "ignored.org" }))
+    assert s.setup.network.host.is_empty() && s.work is .Idle
+    setup_click(mut scene, mut s, tab)
+    assert s.work is .NetworkQueued { .. }
+    act(mut s, .Dismiss)
+    assert s.popup is .Settings { page: .Agent { tab: .Network } }
+    finish_network(mut s, network_snapshot(true, []))
+    act(mut s, network_event(.Host { text: " HTTPS://Example.ORG:443/ " }))
+    act(mut s, network_event(.Prefix { text: "/images/" }))
+    setup_click(mut scene, mut s, sites.child("add").child("add").child("hit"))
+    let row = sites.child("site-0").child("domain")
+    setup_click(mut scene, mut s, row.child("recursive"))
+    assert s.setup.network.rules[0].pathPrefix == .Some("/images")
+    act(mut s, network_event(.EditPath { index: 0, text: "/shots" }))
+    setup_click(mut scene, mut s, paper.child("connect"))
+    act(mut s, network_event(.Clear))
+    setup_click(mut scene, mut s, paper.child("heading").child("back").child("hit"))
+    let rules: Vec<DomainRule> = [DomainRule { host: "example.org", includeSubdomains: true, pathPrefix: .Some("/shots") }]
+    assert s.setup.network.rules == rules && s.work is .Idle
+    assert !state(s).contains("example.org")
+    setup_click(mut scene, mut s, actions.child("save").child("hit"))
+    let .NetworkQueued { job } = s.work else { assert false; return }
+    assert domain_list(prop(json(job), "policy").encode()) == .Some(rules.clone())
+    act(mut s, network_event(.Clear))
+    assert s.setup.network.rules == rules
+    finish_network(mut s, network_snapshot(true, rules))
+    act(mut s, network_event(.Save))
+    assert s.work is .Idle && s.rev == 1 && s.question.value == "Review this clip"
+    setup_click(mut scene, mut s, row.child("remove").child("hit"))
+    assert s.setup.network.rules.is_empty()
+    scene.input_with(mut s, .Key { key: .Escape }, screen, handle)
+    assert s.popup is .Closed && s.setup.network.page is .New
+}
+
+test "Agent Network rejects invalid drafts and retries only after a matching completion" {
+    let .Some(s) = example() else { assert false; return }
+    act(mut s, .Setup { event: .Agent })
+    act(mut s, .Setup { event: .AgentTab { tab: .Network } })
+    provide { std.sys.MemFs, std.sys.Random.Fixed } {
+        network_io(mut s, ".", 0)
+        let .NetworkPending { id, .. } = s.work else { assert false; return }
+        assert (take("./work-$id") ?? "") == r#"{"op":"network"}"#
+        assert write("./done-$id", "bad reply")
+        network_io(mut s, ".", 0)
+        assert s.setup.network.page is .Failed
+        act(mut s, network_event(.Save))
+        assert s.work is .Idle
+        // Random.Fixed repeats the same UUID. Give the expired request its own ID.
+        s.work = .NetworkPending { id: "old", since: 0 }
+        network_io(mut s, ".", 10_000_000_000)
+        assert s.setup.network.page is .Failed && s.work is .Idle
+        act(mut s, network_event(.Reload))
+        network_io(mut s, ".", 0)
+        assert write("./done-old", network_snapshot(true, []))
+        network_io(mut s, ".", 0)
+        let .NetworkPending { id: retry, .. } = s.work else { assert false; return }
+        assert write("./done-$retry", network_snapshot(false, []))
+        network_io(mut s, ".", 0)
+        assert s.setup.network.page is .Ready { saved: NetworkSnapshot { approved: false, .. } }
+    }
+    for host in ["localhost", "http://example.org", "192.168.1.1", "x.example.org:80", "x.org/path"] {
+        act(mut s, network_event(.Host { text: host.clone() }))
+        act(mut s, network_event(.Add))
+        act(mut s, network_event(.Save))
+        assert s.work is .Idle && s.setup.network.rules.is_empty()
+    }
+    act(mut s, network_event(.Host { text: "example.org" }))
+    act(mut s, network_event(.Prefix { text: "/../" }))
+    act(mut s, network_event(.Save))
+    assert s.work is .Idle
+    act(mut s, network_event(.Clear))
+    act(mut s, network_event(.Save))
+    assert s.work is .NetworkQueued { .. }
+    finish_network(mut s, POLICY_CHANGED)
+    assert s.setup.network.message.contains("changed") && s.work is .Idle
+    act(mut s, network_event(.Host { text: "example.org" }))
+    act(mut s, network_event(.Save))
+    let .NetworkQueued { job } = s.work else { assert false; return }
+    assert job.contains("example.org") && !job.contains("pathPrefix")
+    act(mut s, .WorkerStopped)
+    provide { std.sys.MemFs, std.sys.Random.Fixed } {
+        network_io(mut s, ".", 0)
+        assert s.work is .Idle && s.setup.network.host == "example.org" && !s.setup.network.message.is_empty()
+    }
+}

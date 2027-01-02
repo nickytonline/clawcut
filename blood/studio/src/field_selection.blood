@@ -1,0 +1,57 @@
+namespace studio
+
+// A single press lets Blood place the caret using the displayed glyphs and
+// horizontal scroll. Only subsequent presses ask for a wider selection.
+pub enum TextRange { Word { x: f32 }, All }
+pub struct FieldSelection { id: ui.Id, range: TextRange }
+
+priv fn selectable_text(mut v: ui.View<Action>) {
+    let id = v.last_id()
+    v.on_input_masked(ui.InputMask.of(.Down)) { move e =>
+        if e.kind is .Down { button: .Left, clicks } && clicks > 1 && !e.mods.shift && !e.mods.ctrl && !e.mods.cmd {
+            let range = if clicks == 2 { TextRange.Word { x: e.rect.x+e.x } } else { TextRange.All }
+            return .Send(.SelectText { request: FieldSelection { id, range } })
+        }
+        .Pass
+    }
+}
+
+priv fn draft_id() -> ui.Id {
+    ui.Id.root().child("workspace").child("modal").child("dialog").child("draft")
+}
+
+// Deliver one selection through the focused field's own edit route. This
+// keeps the normal copy, delete, paste, composition and undo behavior.
+priv fn select_text(mut scene: ui.Scene<Action>, mut s: Editor, host: u64) needs { ui.WindowHost } {
+    // Focus can be scheduled one runner turn before the rename dialog mounts.
+    if s.popup is .Confirm { task: .Rename, .. } && scene.rect_of(draft_id()).is_none() { return }
+    let .Some(request) = std.mem.replace(mut s.field_selection, .None) else { return }
+    let id = request.id
+    let .Some(route) = scene.field_route(id) else { return }
+    let .Some(caret) = scene.eph.caret else { return }
+    if caret.field != id || scene.eph.preedit.is_some() { return }
+    for f in scene.slab.v.fields {
+        if f.id != id || f.read_only || f.text_rev != route.text_rev { continue }
+        let selection = ui.TextField {}.selection
+        selection.caret = f.value_len.to_u64()
+        if request.range is .Word { x } {
+            let .Some(display) = scene.pointer_displayed_field(route.target) else { return }
+            let node = f.node.to_u64()
+            let start = scene.slab.v.decl.text_at[node].to_u64()
+            let bytes = scene.slab.v.decl.bytes.view_range(start, start+f.value_len.to_u64())
+            let line = ui.TextField { value: std.text.from_utf8_lossy(bytes) }
+            let font = scene.slab.v.decl.font[node]
+            line.layout(host, ui.FieldFont { size: font.size_pt, face: font.face }, display.text_rect.w)
+            let local = x-display.text_rect.x-display.slide_dx
+            let at = line.hit(local)
+            // The insertion point can fall just past the clicked glyph.
+            if at > 0 && (line.byte_x(at) ?? local) > local { at = line.value.prev_grapheme(at) }
+            let (lo, hi) = ui.edit_run(bytes, 0, bytes.len(), at)
+            selection.anchor = lo
+            selection.caret = hi
+        }
+        let change = ui.FieldChange { operation: .Select, selection, basis: .Some(f.text_rev) }
+        let _ = scene.edit_field_with(mut s, id, change, screen, handle)
+        return
+    }
+}

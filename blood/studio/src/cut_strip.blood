@@ -1,0 +1,86 @@
+namespace studio
+
+// All endpoints are exclusive, except the displayed frame. Keep playback
+// and the edit marker on the same clock even at the start and end trims.
+@derive(Copy, Eq)
+priv struct CutWindow { first: i64, join: i64, end: i64, stop: i64 }
+
+priv fn cut_window(b: Boundary, mode: Comparison) -> CutWindow {
+    if mode == .Removed { return CutWindow { first: 0, join: 0, end: b.skipped, stop: b.skipped } }
+    let extra = if mode == .Proposed { b.skipped } else { 0i64 }
+    // Restoring footage shifts the picture and its linked audio. A longer
+    // independent recording keeps its existing end on the timeline.
+    let duration = std.num.max(b.timeline_end, b.picture_end+extra)
+    CutWindow { first: std.num.max(0, b.at-60), join: b.at, end: b.at+extra,
+        stop: std.num.min(duration, b.at+extra+60) }
+}
+
+priv struct Strip { cursor: f32, played: f32, left: f32, right: f32 }
+
+priv fn strip_positions(span: CutWindow, frame: i64, width: f32) -> Strip {
+    let scale = width/std.num.max(1, span.stop-span.first).to_f32()
+    let at = std.num.clamp(frame, span.first, span.stop-1)-span.first
+    let left = std.num.min(width-4.0, (span.join-span.first).to_f32()*scale)
+    Strip { cursor: std.num.min(width-2.0, at.to_f32()*scale),
+        played: std.num.min(width, (at+1).to_f32()*scale), left,
+        right: std.num.min(width, std.num.max(left+4.0, (span.end-span.first).to_f32()*scale)) }
+}
+
+priv fn paint_strip(mut ctx: ui.canvas.Ctx, s: Editor, pos: Strip, width: f32) {
+    let mark = ui.Color.from_rgb(if dark_appearance(s) { 0xffbbae } else { 0x812115 }, 1.0)
+    let track = ink(s, LINE) ?? return
+    let progress = ink(s, DIM) ?? return
+    let paper = ink(s, WHITE) ?? return
+    let cursor = ink(s, TEXT) ?? return
+    fill(mut ctx, 0.0, 4.0, width, 9.0, track)
+    fill(mut ctx, 0.0, 4.0, pos.played, 9.0, progress)
+    fill(mut ctx, pos.left, 1.0, pos.right, 12.0, mark)
+    let span = pos.right-pos.left
+    if span > 4.0 {
+        ctx.set_clip(ui.Rect.new(pos.left+2.0, 1.0, span-4.0, 11.0))
+        // Reserve eight triangles for the track, fill, range and cursor.
+        // Space out the stripes when the range fills the entire viewer.
+        let pairs = (ui.canvas.CTX_TRIS-8)/2
+        let step = std.num.max(6.0, (span+8.0)/pairs.to_f32())
+        for i in 0..pairs {
+            let x = pos.left-8.0+i.to_f32()*step
+            if x >= pos.right { break }
+            let a = ui.canvas.Pt.new(x, 1.0)
+            let b = ui.canvas.Pt.new(x+2.5, 1.0)
+            let c = ui.canvas.Pt.new(x+10.0, 12.0)
+            let d = ui.canvas.Pt.new(x+7.5, 12.0)
+            ctx.tri_solid(a, b, c, paper, ui.engine.TRI_SHARP_CA)
+            ctx.tri_solid(a, c, d, paper, ui.engine.TRI_SHARP_AB)
+        }
+        ctx.clear_clip()
+    }
+    fill(mut ctx, pos.cursor, 0.0, pos.cursor+2.0, 13.0, cursor)
+}
+
+priv fn cut_strip(mut v: ui.View<Action>, s: Editor, b: Boundary, width: f32) {
+    let pos = strip_positions(cut_window(b, join_mode(s)), preview_frame(s), width)
+    v.canvas_static("strip", ui.Size { w: width, h: 13.0 }) { mut ctx =>
+        paint_strip(mut ctx, s, pos, width)
+    }
+}
+
+priv fn cut_picture(mut v: ui.View<Action>, s: Editor, w: f32, h: f32) {
+    // The decoder publishes transparent frames beyond the picture track.
+    v.stack("stage", ui.Box { w: fixed(w), h: fixed(h), style: paint(mut v, s, 0x080b10, 8.0) }) { mut v =>
+        let width = std.num.min(w, h*16.0/9.0)
+        let size = ui.Size { w: width, h: width*9.0/16.0 }
+        v.row("center", ui.Box { h: .Fill, align: .Center, justify: .Center }) { mut v =>
+            v.stack("canvas", ui.Box { w: fixed(size.w), h: fixed(size.h), style: paint(mut v, s, 0, 4.0) }) { mut v =>
+                if !s.joins.image.is_none() && s.joins.image_key.starts_with("${preview_revision(s)}-") {
+                    captioned_image(mut v, s, .Cuts, size, s.joins.image, paint(mut v, s, 0, 4.0))
+                }
+            }
+        }
+        if s.audition is .Between { .. } {
+            let shade = v.style(ui.Style { bg: .Some(ui.Color.from_rgb(0, 0.65)), radius: 6.0 })
+            v.row("next", ui.Box { h: .Fill, align: .Center, justify: .Center, style: shade }) { mut v =>
+                v.label_styled("Next cut…", v.style(ui.Style { color: color(WHITE), font: face(16.0, 2) }))
+            }
+        }
+    }
+}

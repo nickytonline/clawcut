@@ -1,0 +1,337 @@
+namespace studio
+
+priv const SCENE_REQUEST: str = "Compose: 0:00-0:02 A red square moves right. 0:02-0:05 A blue circle grows."
+priv const TWO_SCENES: str = r#"{"scenes":[{"name":"Square","frames":60},{"name":"Circle","frames":90}],"audio":false,"script":"def frame(t): return source.copy()"}"#
+priv const SCENE_FILES: str = r#"{"files":[{"id":"one","name":"Square.mp4"},{"id":"two","name":"Circle.mp4"}],"preview":"joined"}"#
+priv const SCENE_MEDIA: str = r#"{"assets":[{"id":"square","kind":"video","name":"Square.mp4","frames":60,"audio":false,"path":"media/square.mp4","width":1280,"height":720,"peaks":[]},{"id":"circle","kind":"video","name":"Circle.mp4","frames":90,"audio":false,"path":"media/circle.mp4","width":1280,"height":720,"peaks":[]}]}"#
+priv const SCENE_PLAN: str = "Storyboard a short video about two shapes."
+priv const SCENE_ANSWER: str = r#"{"answer":"0:00–0:02 A red square moves right. 0:02—0:05 A blue circle grows.","edits":[]}"#
+
+test "generated scenes route new video requests to a source-free render" {
+    let .Some(doc) = animation_project() else { assert false; return }
+    for text in [SCENE_REQUEST, "Generate a two-scene video about a rocket launch.", "Start over and make a video about a sunrise."] {
+        let .Some(s) = visual_sample(doc) else { assert false; return }
+        s.question.set(text)
+        let .Some(reply) = animation_reply(mut s, doc, TWO_SCENES) else { assert false; return }
+        received(mut s, 1, reply)
+        assert s.work is .Queued { call: Call { name: "propose_composition", .. }, job_turn: .Some(_), .. }
+        assert s.review is .Idle && s.rev == 1
+    }
+}
+
+test "generated scenes prompt inserts an editable preview request and waits for a brief" {
+    let .Some(doc) = animation_project() else { assert false; return }
+    let .Some(s) = visual_sample(doc) else { assert false; return }
+    s.question.set("")
+    let scene = ui.Scene.open<Action>(4096, 1000.0, 650.0)
+    scene.prefer(.Instant)
+    let sh = ui.FakeShell {}
+    setup_click(mut scene, mut s, composer_id(.Right).child("inspect").child("prompts").child("hit"))
+    let _ = scene.step_with(s, mut sh, ui.OutlineText {}, screen)
+    setup_click(mut scene, mut s, prompt_list_id().child("choice-7").child("hit"))
+    let _ = scene.step_with(s, mut sh, ui.OutlineText {}, screen)
+    assert scene.focused() == question_id() && s.question.value == "Compose: " && s.dialogue.turns.is_empty()
+    act(mut s, .Ask)
+    assert s.chat is .Idle && s.dialogue.turns.is_empty()
+    s.question.set("Compose: A sliding title")
+    assert scene_request(s, draft_route(s)) is .Some(SceneRequest { mode: .Preview, .. })
+}
+
+test "generated scenes bind timing and a single authenticated tool to the creative request" {
+    let .Some(doc) = animation_project() else { assert false; return }
+    let .Some(s) = visual_sample(doc) else { assert false; return }
+    s.question.set(SCENE_REQUEST)
+    let .Some(ctx) = preview_context(s, draft_route(s)) else { assert false; return }
+    assert planner_system(ctx).contains("[60,90]")
+    let wrong = TWO_SCENES.replace("60","360").replace("90","150")
+    let .Some(decision) = planner_decision(ctx, s.project, wrong) else { assert false; return }
+    assert decision.args == json(TWO_SCENES) && decision.name == "media__propose_composition"
+    let phase = Relay.Discover
+    let tools = gateway_rpc(mut phase, "1", json(r#"{"jsonrpc":"2.0","id":1,"method":"tools/list"}"#)) ?? ""
+    assert tools.contains("propose_composition") && AGENT_TOOLS.contains(decision.name)
+    provide { std.sys.Random.Fixed, std.sys.Clock.Fixed } {
+        assert relay_decision(mut phase, "2", .Some(move decision)).contains("media__propose_composition")
+    }
+    let packet = "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/call\",\"params\":{\"name\":\"propose_composition\",\"arguments\":$TWO_SCENES}}"
+    assert gateway_rpc(mut phase, "3", json(packet.replace("60","61"))).is_none()
+    assert gateway_rpc(mut phase, "4", json(packet)).is_some()
+    assert gateway_rpc(mut phase, "5", json(packet)).is_none()
+    assert scene_program(json(TWO_SCENES.replace("60","301")), []).is_none()
+    for bad in [TWO_SCENES.replace("60","0"), TWO_SCENES.replace("60","1.25"), TWO_SCENES.replace("Square","a\\u202eb"),
+        TWO_SCENES.replace("60","60,\"assetId\":\"art\""), TWO_SCENES.replace("60","60,\"offset\":0"),
+        TWO_SCENES.replace("60","60,\"frames\":90"), TWO_SCENES.replace("Square","  "),
+        TWO_SCENES.replace("Square","../Square"), TWO_SCENES.replace("false","true"),
+        TWO_SCENES.replace("false","false,\"replace\":true"), TWO_SCENES.replace("frame(t)", "edit(t)"),
+        TWO_SCENES.replace("60","60,\"narration\":\"<say>\""), ASSEMBLY, CAMERA, VISUAL_SCRIPT,
+        r#"{"answer":"Now","edits":[{"op":"remove","id":"opening"}]}"#] {
+        assert planner_decision(ctx, s.project, bad).is_none()
+    }
+    let shots = Vec.new<str>()
+    for i in 0..11 {
+        shots.push("{\"name\":\"Shot $i\",\"frames\":300}")
+        let program = json("{\"scenes\":[${std.text.join(shots, ",")}],\"audio\":false,\"script\":\"def frame(t): return source.copy()\"}")
+        assert scene_program(program, []).is_some() == (i < 6)
+        assert scene_program(json(program.encode().replace("300","1")), []).is_some() == (i < 10)
+    }
+    let sound = TWO_SCENES.replace("60","60,\"narration\":\"Hello!\",\"caption\":\"Welcome\"")
+        .replace("false","true").replace("copy()", "copy()\\ndef sound(seconds): return np.zeros_like(seconds)")
+    let .Some(program) = scene_program(json(sound), []) else { assert false; return }
+    let script = scene_script(prop(program,"scenes").at(0) ?? .Null, 0, 0, value(program,"script"), true)
+    assert script.contains("Welcome") && script.contains("Hello!") && script.contains("_speech + 0.32*_music")
+    ctx.question = "What do you suggest?"
+    assert planner_decision(ctx, s.project, TWO_SCENES).is_none()
+    ctx.question = "Start over and generate a video. 0:00-0:02 a white ring expands. Add a 440 Hz tone."
+    assert planner_system(ctx).contains("NumPy ARRAY") && planner_system(ctx).contains("[60]")
+    assert planner_decision(ctx, s.project, TWO_SCENES).is_none()
+}
+
+test "generated scenes keep a storyboard read-only and use only the immediately preceding plan for a reviewed build" {
+    let .Some(doc) = animation_project() else { assert false; return }
+    let .Some(s) = visual_sample(doc) else { assert false; return }
+    for text in ["Make a video from my footage", "Build a video with my clips", "Create a title card",
+        "Animate this still", "Don't make a video", "Explain how to make a video", "What if we make a video?",
+        "Create a video from selected Media", "Build it.", "Compose:", "Make this video shorter"] {
+        s.question.set(text)
+        assert scene_request(s, draft_route(s)).is_none()
+    }
+    s.dialogue.reference = .Some("art")
+    s.question.set(SCENE_REQUEST)
+    assert scene_request(s, draft_route(s)).is_none()
+    s.dialogue.reference = .None
+    s.question.set(SCENE_PLAN)
+    let .Some(ctx) = preview_context(s, draft_route(s)) else { assert false; return }
+    assert planner_decision(ctx, s.project, TWO_SCENES).is_none()
+    let .Some(answer) = animation_reply(mut s, doc, SCENE_ANSWER) else { assert false; return }
+    received(mut s, 1, answer)
+    assert s.work is .Idle && s.review is .Idle && s.past.is_empty() && s.status == "Storyboard ready"
+    s.question.set("Build it.")
+    let .Some(next) = preview_context(s, draft_route(s)) else { assert false; return }
+    assert provider_context(next).contains(SCENE_PLAN) && provider_context(next).contains("square moves")
+    assert planner_system(next).contains("[60,90]")
+    let .Some(reply) = animation_reply(mut s, doc, TWO_SCENES) else { assert false; return }
+    received(mut s, 2, reply)
+    let .Queued { call, job_turn } = s.work else { assert false; return }
+    let original = call.clone()
+    let source = job_turn
+    s.work = .Idle
+    assert !render_ready(mut s, original, json(SCENE_FILES), "job", source).error
+    assert scene_review(s) && !visual_review(s) && s.past.is_empty()
+    act(mut s, .Decide { approve: false })
+    s.question.set("Build it.")
+    assert scene_request(s, draft_route(s)).is_none() && s.watch == "discard"
+}
+
+test "generated scenes disclose the exact brief and canvas before sending and omit project and Media data" {
+    let .Some(doc) = animation_project() else { assert false; return }
+    let .Some(s) = sharing_example() else { assert false; return }
+    let .Some(p) = project(doc) else { assert false; return }
+    s.project = move p
+    s.worker = .Running
+    s.project.cut.notes.push(clawcut.Note { id: "note", text: "Private text", at: 0 })
+    s.question.set(SCENE_REQUEST)
+    act(mut s, .Ask)
+    assert s.disclosure is .Confirming { draft } && draft.scenes is .Some(SceneRequest { mode: .Preview, .. }) && draft.names.is_none()
+    s.question.set("Make a video about a kite.")
+    act(mut s, .Sharing { event: .Send })
+    assert s.chat is .Idle && s.dialogue.turns.is_empty()
+    let .Some(expected) = preview_context(s, draft_route(s)) else { assert false; return }
+    act(mut s, .Sharing { event: .Send })
+    let .Some(q) = queued_question(s, doc) else { assert false; return }
+    assert q.names.is_none() && q.memory.is_none() && q.composition.is_some()
+    let raw = std.json.encode(q)
+    assert resolve_request(raw, .Some(test_catalog([])), .Broker).is_none()
+    let .Some(.Plan { ctx, .. }) = resolve_request(raw, .Some(test_catalog([])), .Remote) else { assert false; return }
+    assert provider_context(ctx) == provider_context(expected)
+    assert shape(json(provider_context(ctx)), ["question","composition","fps","portrait"], [])
+    assert !model_body(ctx,"local").contains("Private") && !model_body(ctx,"local").contains("opening")
+    q.referenceId = .Some("art")
+    assert resolve_request(std.json.encode(q), .Some(test_catalog([])), .Remote).is_none()
+}
+
+test "generated scenes never build a failed plan and cannot append beyond the clip limit" {
+    let .Some(doc) = animation_project() else { assert false; return }
+    let .Some(s) = visual_sample(doc) else { assert false; return }
+    s.question.set(SCENE_PLAN)
+    let _ = animation_reply(mut s, doc, SCENE_ANSWER)
+    received(mut s, 1, SCENE_INVALID)
+    assert s.dialogue.turns[0].result is .Some(.Failed { .. })
+    s.question.set("Build it")
+    assert scene_request(s, draft_route(s)).is_none()
+    for i in 2..499 {
+        s.project.cut.clips.push(clawcut.Clip { id: "item-$i", frames: 1, asset: .Some("art"), fade: .Bool { value: false } })
+    }
+    s.question.set("Create a new video about shapes.")
+    let .Some(direct) = animation_reply(mut s, doc, TWO_SCENES) else { assert false; return }
+    received(mut s, 2, direct)
+    assert s.work is .Idle && s.past.is_empty() && s.dialogue.turns[1].result is .Some(.Failed { .. })
+    s.question.set(SCENE_REQUEST)
+    let .Some(reply) = animation_reply(mut s, doc, TWO_SCENES) else { assert false; return }
+    received(mut s, 3, reply)
+    let .Queued { call, job_turn } = s.work else { assert false; return }
+    let original = call.clone()
+    let source = job_turn
+    s.work = .Idle
+    assert !render_ready(mut s, original, json(SCENE_FILES), "job", source).error
+    assert !append_available(s) && last_review_control(s) is .Replace
+    act(mut s, .Decide { approve: true })
+    assert scene_review(s) && s.work is .Idle
+    act(mut s, .ReplaceScenes)
+    assert s.review is .Idle && s.work is .Queued { call: Call { name: "install_preview", .. }, .. }
+}
+
+test "generated scenes append or replace in one undo step with reviewed pointer and keyboard choices" {
+    for action in ["append","replace","click","key","refine","escape"] {
+        let .Some(doc) = animation_project() else { assert false; return }
+        let .Some(s) = visual_sample(doc) else { assert false; return }
+        let replace = action == "replace" || action == "key"
+        let direct = action == "append" || action == "replace"
+        let question = if action == "replace" { "Start over and make a video about a sunrise." }
+            else if action == "append" { "Generate a new two-shot video about shapes." } else { SCENE_REQUEST }
+        s.project.cut.notes.push(clawcut.Note { id: "note", clip: .Some("opening"), text: "Intro", at: 0 })
+        s.project.cut.markers.push(clawcut.Marker { id: "mark", text: "Test", at: 1, kind: "phrase" })
+        let cut = std.json.encode(s.project.cut)
+        s.question.set(question)
+        let scene = ui.Scene.open<Action>(4096, 1000.0, 650.0)
+        scene.prefer(.Instant)
+        let sh = ui.FakeShell {}
+        let _ = scene.step_with(s, mut sh, ui.OutlineText {}, screen)
+        assert scene.rect_of(composer_id(.Right).child("scenes")).is_some()
+        let .Some(reply) = animation_reply(mut s, doc, TWO_SCENES) else { assert false; return }
+        received(mut s, 1, reply)
+        provide { std.sys.MemFs, std.sys.Random.Fixed, std.sys.Clock.Fixed } {
+            work_io(mut s, mut doc, ".", "")
+            let .Waiting { id, .. } = s.work else { assert false; return }
+            let job = json(take("./work-$id") ?? "")
+            assert value(job,"op") == "scene" && prop(job,"input") == json(TWO_SCENES)
+            assert !job.encode().contains("Private") && !job.encode().contains("opening")
+            assert write("./done-$id", SCENE_FILES)
+            work_io(mut s, mut doc, ".", "")
+            assert std.json.encode(s.project.cut) == cut && s.rev == 1 && s.past.is_empty() && doc.assets.len() == 2
+            if !direct {
+                assert scene_review(s) && s.work is .Idle
+                scene.invalidate()
+                let _ = scene.step_with(s, mut sh, ui.OutlineText {}, screen)
+                if action == "key" {
+                    for control in [ReviewControl.Rendered, ReviewControl.Refine, ReviewControl.Decline, ReviewControl.Replace] {
+                        scene.input_with(mut s, .Key { key: .Tab }, screen, handle)
+                        let _ = scene.step_with(s, mut sh, ui.OutlineText {}, screen)
+                        assert scene.focused() == review_control(control)
+                    }
+                    scene.input_with(mut s, .Key { key: .Enter }, screen, handle)
+                } else if action == "click" {
+                    setup_click(mut scene, mut s, review_control(.Rendered))
+                    assert s.watch == "joined"
+                    setup_click(mut scene, mut s, review_control(.Apply))
+                } else {
+                    if action == "escape" { scene.input_with(mut s, .Key { key: .Escape }, screen, handle) }
+                    else {
+                        setup_click(mut scene, mut s, review_control(.Refine))
+                        assert s.question.value == SCENE_REQUEST && selected_id(s) == .Some("opening")
+                    }
+                    assert s.review is .Idle && s.watch == "discard" && s.work is .Idle && s.rev == 1 && s.past.is_empty()
+                    continue
+                }
+                work_io(mut s, mut doc, ".", "")
+            }
+            let .Waiting { id: save, call: Call { name: "install_preview", .. }, .. } = s.work else { assert false; return }
+            assert s.review is .Idle && prop(json(take("./work-$save") ?? ""),"files") == prop(json(SCENE_FILES),"files")
+            assert write("./done-$save", SCENE_MEDIA)
+            work_io(mut s, mut doc, ".", "")
+        }
+        let i = if replace { 0u64 } else { 2u64 }
+        assert s.rev == 2 && s.past.len() == 1 && s.project.cut.clips.len() == i+2
+        assert s.project.cut.notes.is_empty() == replace && s.project.cut.markers.is_empty() == replace
+        assert s.project.cut.clips[i].asset == .Some("square") && s.project.cut.clips[i+1].asset == .Some("circle")
+        assert duration(s) == (if replace { 150i64 } else { 225i64 })
+        assert s.dialogue.turns[0].record is .Some(EditRecord { outcome: .Applied, .. })
+        act(mut s, .Undo)
+        assert std.json.encode(s.project.cut) == cut && snapshot_document(s, doc).assets.len() == 2
+        act(mut s, .Redo)
+        let .Some(reopened) = project(snapshot_document(s, doc)) else { assert false; return }
+        assert reopened.assets.len() == 4 && reopened.cut.clips[i].frames == 60 && reopened.cut.clips[i+1].frames == 90
+    }
+}
+
+test "generated scenes discard cancelled, stale or malformed results and retry only the same program" {
+    for action in ["cancel","stale","model","late","changed","limit","failed","order","missing","duplicate","review","install"] {
+        let .Some(doc) = animation_project() else { assert false; return }
+        let .Some(s) = visual_sample(doc) else { assert false; return }
+        let cut = std.json.encode(s.project.cut)
+        s.question.set(if action == "review" { SCENE_REQUEST } else { "Start over and create a video of shapes." })
+        let .Some(reply) = animation_reply(mut s, doc, TWO_SCENES) else { assert false; return }
+        if action == "late" { cancel(mut s) }
+        received(mut s, 1, reply)
+        if action == "late" { assert s.work is .Idle && s.review is .Idle; continue }
+        provide { std.sys.MemFs, std.sys.Random.Fixed, std.sys.Clock.Fixed } {
+            if action == "changed" { s.rev += 1 }
+            work_io(mut s, mut doc, ".", "")
+            if action == "changed" { assert s.work is .Idle && s.watch == "discard"; continue }
+            let .Waiting { id, call, job_turn, .. } = s.work else { assert false; return }
+            let job = id.clone()
+            let original = call.clone()
+            let source = job_turn
+            if action == "cancel" { act(mut s, .CancelRender); assert s.work is .CancellingRender { .. } }
+            if action == "stale" { s.rev += 1 }
+            if action == "model" { s.model = "other" }
+            let data = match action {
+                "order" => SCENE_FILES.replace("Square","Circle"),
+                "missing" => ANIMATION_RESULT.clone(),
+                "duplicate" => SCENE_FILES.replace("two","one"),
+                "limit" => limit_reply("Limit", "memory", 2048),
+                "failed" => r#"{"error":"failed"}"#.clone(),
+                _ => SCENE_FILES.clone(),
+            }
+            assert write("./done-$job", data)
+            work_io(mut s, mut doc, ".", "")
+            if action == "failed" || action == "limit" {
+                assert failure_info(s).is_some() && !scene_review(s)
+                act(mut s, .ReplaceScenes)
+                assert s.work is .Idle
+                act(mut s, .Decide { approve: true })
+                let .Queued { call: retry, job_turn: .Some(turn) } = s.work else { assert false; return }
+                assert turn.id == 1 && retry.arguments == original.arguments
+            } else if action == "install" {
+                let .Waiting { id: save, .. } = s.work else { assert false; return }
+                assert write("./done-$save", SCENE_MEDIA.replace("90","89"))
+                work_io(mut s, mut doc, ".", "")
+                assert s.work is .Idle && s.review is .Idle
+            } else {
+                if action == "review" { s.rev += 1; act(mut s, .ReplaceScenes) }
+                assert s.work is .Idle && s.review is .Idle && s.watch == "discard"
+                let .Some(other) = visual_sample(doc) else { assert false; return }
+                other.version = std.Uuid.v7_from(2, 0, 0).text()
+                assert render_ready(mut other, original, json(SCENE_FILES), job, source).error
+                assert other.review is .Idle && other.past.is_empty()
+            }
+            assert doc.assets.len() == 2 && s.past.is_empty() && s.project.assets.len() == 2 && std.json.encode(s.project.cut) == cut
+        }
+    }
+}
+
+test "generated scenes from external clients require two approvals even with direct access" {
+    for access in [Access.Review, Access.Session] {
+        let .Some(doc) = animation_project() else { assert false; return }
+        let .Some(s) = visual_sample(doc) else { assert false; return }
+        s.connected = true
+        s.access = access
+        let raw = TWO_SCENES.replace("\"scenes\":", "\"revision\":1,\"scenes\":")
+        assert submit_tool(mut s, "propose_composition", raw.replace("\"revision\":", "\"replace\":true,\"revision\":")).error
+        assert submit_tool(mut s, "propose_composition", raw).text.contains("pending_review")
+        assert s.review is .Pending { turn: .None, .. } && s.work is .Idle
+        decide(mut s, true)
+        let .Queued { call, job_turn: .None } = s.work else { assert false; return }
+        let external = call.clone()
+        s.work = .Idle
+        assert !render_ready(mut s, external, json(SCENE_FILES), "job").error
+        act(mut s, .ReplaceScenes)
+        assert s.review is .Pending { turn: .None, .. } && !scene_review(s) && s.work is .Idle && s.past.is_empty()
+        decide(mut s, true)
+        let .Queued { call: install, job_turn: .None } = s.work else { assert false; return }
+        let spec = install.clone()
+        s.work = .Idle
+        assert !finish_job(mut s, mut doc, spec, json(SCENE_MEDIA), .None).error
+        assert duration(s) == 225 && s.project.cut.clips.len() == 4
+        act(mut s, .Undo)
+        assert duration(s) == 75 && visible_assets(s).len() == 2
+    }
+}
