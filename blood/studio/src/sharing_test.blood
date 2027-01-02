@@ -174,7 +174,7 @@ test "remote sharing labels only the approved tool page and rejects stale or loc
 test "remote sharing keyboard controls win over timeline shortcuts in narrow and wide layouts" {
     for narrow in [true, false] {
         let .Some(s) = sharing_example() else { assert false; return }
-        s.workspace.agent = if narrow { 310.0 } else { 560.0 }
+        s.workspace.agent = if narrow { 264.0 } else { 560.0 }
         s.theme = if narrow { "light" } else { "dark" }
         let scene = ui.Scene.open<Action>(4096, if narrow { 900.0 } else { 1400.0 }, 720.0)
         scene.prefer(.Instant)

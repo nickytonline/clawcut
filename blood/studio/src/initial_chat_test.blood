@@ -30,7 +30,7 @@ test "Initial Agent keeps its draft while retrying Ollama, dismissing MCP and us
     for dock in [Dock.Right, Dock.Left, Dock.Above] {
         let .Some(s) = example() else { assert false; return }
         s.workspace.dock = dock
-        s.workspace.agent = 310.0
+        s.workspace.agent = 264.0
         s.composer = loaded_skills([])
         s.models = .Unavailable
         s.question.set("Keep this draft")
@@ -94,7 +94,7 @@ test "Initial Agent keeps a starter unsent through subscription disclosure and c
     for dock in [Dock.Left, Dock.Right, Dock.Above] {
         let .Some(s) = sharing_example() else { assert false; return }
         s.workspace.dock = dock
-        s.workspace.agent = 310.0
+        s.workspace.agent = 264.0
         s.question.set("")
         s.gateway_label = "Ready"
         let scene = ui.Scene.open<Action>(4096, 1050.0, 700.0)

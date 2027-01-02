@@ -2,8 +2,9 @@ namespace studio
 
 priv fn bar(mut v: ui.View<Action>, s: Editor, width: f32) {
     let compact = width < 870.0
-    let rail: f32 = if compact { 72.0 } else { 107.0 }
-    v.row("bar", ui.Box { h: fixed(48.0), gap: if compact { 2.0 } else { 4.0 }, align: .Center,
+    let tight = width < 570.0
+    let rail: f32 = if tight { 36.0 } else if compact { 72.0 } else { 107.0 }
+    v.row("bar", ui.Box { h: fixed(48.0), gap: if tight { 0.0 } else if compact { 2.0 } else { 4.0 }, align: .Center,
         pad: ui.Insets.xy(if compact { 6.0 } else { 14.0 }, 0.0) }) { mut v =>
         if !compact { gap(mut v, "a", 6.0) }
         label(mut v, s, timecode(s.frame), 14.0, 4, 0x285211)
@@ -18,11 +19,6 @@ priv fn bar(mut v: ui.View<Action>, s: Editor, width: f32) {
             gap(mut v, "d", 5.0)
         }
         button(mut v, s, "snap", "Snap to cuts", "Magnet", .Snap, 31.0, 31.0, "", if s.snap { SELECTED } else { WHITE }, OUTLINE)
-        let index = selected_index(s)
-        let can_trim = active && index < s.project.cut.clips.len() && s.project.cut.clips[index].frames > 1
-        if width > 950.0 {
-            button(mut v, s, "trim", "Trim one frame", "StepBack", .Edit { op: "trim" }, 106.0, 32.0, "Trim frame", TOOLBAR, LINE, 17.0, can_trim)
-        } else { tool_button(mut v, s, "trim", "Trim one frame", "StepBack", .Edit { op: "trim" }, can_trim) }
         let ready = chat_ready(s)
         let scan = ready && !scan_plan(s, json("{}")).requests.is_empty()
         if compact {

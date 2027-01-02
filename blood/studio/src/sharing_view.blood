@@ -9,10 +9,11 @@ priv fn sharing_button(mut v: ui.View<Action>, s: Editor, included: bool, scenes
         _ => "Checking sharing…",
     }
     let caption = "$provider (plan) · $summary"
-    let width = geometry(s, v.width(), v.height()).agent.size-44.0
+    let width = geometry(s, v.width(), v.height()).agent.size-46.0
+    let visible = if v.measure_text(caption, face(12.0, 1))+25.0 > width { "$provider · $summary" } else { caption.clone() }
     let notice = if included { " · Media names included" } else { "" }
     button(mut v, s, "sharing", "Sharing & send options · $caption$notice", "ChevronDown", .Sharing { event: .Open },
-        width, 30.0, caption, WHITE, LINE, 14.0, chat_ready(s))
+        width, 30.0, visible, WHITE, LINE, 14.0, chat_ready(s))
     if included {
         label(mut v, s, "Media names included", 12.0, 2, if dark_appearance(s) { 0xffcc83 } else { 0x764500 })
     }

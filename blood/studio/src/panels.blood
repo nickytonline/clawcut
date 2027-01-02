@@ -202,7 +202,9 @@ priv fn suggestion(mut v: ui.View<Action>, s: Editor, glyph: str, text: str, mov
     v.stack(text, ui.Box { h: fixed(if dense { 27.0 } else { 33.0 }) }) { mut v =>
         v.row("face", ui.Box { h: .Fill, align: .Center, gap: 10.0 }) { mut v =>
             icon(mut v, s, glyph, 16.0)
-            label(mut v, s, text, 13.0, 1, if enabled { 0x273142 } else { OUTLINE })
+            let compact = geometry(s, v.width(), v.height()).agent.size < 310.0
+            let title = if compact && text == "Connect an external agent via MCP" { "Connect via MCP" } else { text.clone() }
+            label(mut v, s, title, 13.0, 1, if enabled { 0x273142 } else { OUTLINE })
         }
         if enabled {
             hit(mut v, text, action.clone())
@@ -308,9 +310,15 @@ priv fn tool_details(mut v: ui.View<Action>, s: Editor, tool: EditorTool) {
 
 pub fn agent(mut v: ui.View<Action>, s: Editor, width: f32) {
     v.col("agent", ui.Box { w: fixed(width), h: .Fill, style: paint(mut v, s, WHITE) }) { mut v =>
-        v.row("head", ui.Box { h: fixed(47.0), align: .Center, gap: 3.0, pad: ui.Insets.xy(6.0, 0.0) }) { mut v =>
+        let narrow = width < 320.0
+        v.row("head", ui.Box { h: fixed(47.0), align: .Center, gap: if narrow { 1.0 } else { 3.0 }, pad: ui.Insets.xy(6.0, 0.0) }) { mut v =>
             workspace_button(mut v, s, "hide", "Collapse agent", if s.workspace.dock == .Left { "PanelLeftClose" } else { "PanelRightClose" }, .Sidebar { left: false })
-            label(mut v, s, "Agent", 14.0, 2)
+            if s.panel == .Chat && narrow && !(s.dialogue.page == .Conversation && s.dialogue.scroll is .Reading) {
+                v.col("identity", ui.Box { w: fixed(70.0), gap: 1.0 }) { mut v =>
+                    label(mut v, s, "Agent", 14.0, 2)
+                    label(mut v, s, compact_status(s), 11.0, 0, DIM)
+                }
+            } else { label(mut v, s, "Agent", 14.0, 2) }
             if s.panel == .Chat { chat_bar(mut v, s) }
             else {
                 v.rect("space", ui.Box { w: .Fill })

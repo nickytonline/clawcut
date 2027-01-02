@@ -107,13 +107,15 @@ priv fn geometry(s: Editor, w: f32, h: f32) -> Geometry {
     let width = std.num.max(900.0, w)
     let height = std.num.max(642.0, h)
     let show_agent = s.right && !s.full
-    let media_max = width-368.0-if show_agent { 310.0 } else { 0.0 }
+    let media_max = width-350.0-if show_agent { 264.0 } else { 0.0 }
     let media = extent(s.left && !s.full, s.workspace.media, 222.0, std.num.min(370.0, media_max))
-    let agent_max = width-std.num.max(600.0, media.size+368.0)
-    let agent = extent(show_agent, s.workspace.agent, 310.0, std.num.min(560.0, agent_max))
+    // Even below the reference window minimum, leave room for the timeline
+    // actions when Project is collapsed and the Agent fills the side.
+    let agent_max = width-std.num.max(if s.workspace.dock == .Above { 350.0 } else { 490.0 }, media.size+350.0)
+    let agent = extent(show_agent, s.workspace.agent, 264.0, std.num.min(560.0, agent_max))
     let available = height-titlebar_height()-TOOLBAR_HEIGHT
-    let height_limit = std.num.min(height*0.48, available-330.0)
-    let timeline = extent(!s.full, s.workspace.timeline, 240.0, std.num.min(470.0, height_limit))
+    let timeline = extent(!s.full, s.workspace.timeline, 240.0, 470.0)
+    timeline.size = std.num.min(timeline.size, (height-titlebar_height())*0.48)
     Geometry { media, agent, timeline,
         viewer_width: width-media.size-agent.size,
         viewer_height: available-timeline.size,
@@ -183,7 +185,10 @@ priv fn dividers(mut v: ui.View<Action>, s: Editor) {
         let height = if dock == .Above { g.viewer_height } else { v.height()-top }
         grip(mut v, s, .Agent, g.agent, x, top, height)
     }
-    grip(mut v, s, .Timeline, g.timeline, g.track_x, v.height()-g.timeline.size, g.track_width)
+    // The reference divider adjusts the preferred height, even while the
+    // visible timeline is limited to 48% of the editor content area.
+    let preferred = extent(true, s.workspace.timeline, g.timeline.min, g.timeline.max)
+    grip(mut v, s, .Timeline, preferred, g.track_x, v.height()-g.timeline.size, g.track_width)
 }
 
 // Give focused workspace buttons priority over the editor's Enter and Space
@@ -285,7 +290,8 @@ test "workspace divider arrows, Home and End own focus without seeking or stoppi
     assert s.workspace.timeline == 310.0
     let _ = scene.step_with(s, mut sh, ui.OutlineText {}, screen)
     scene.input_with(mut s, .Key { key: .End }, screen, handle)
-    assert s.workspace.timeline == 432.0
+    assert s.workspace.timeline == 470.0
+    assert geometry(s, 1400.0, 900.0+titlebar_height()).timeline.size == 432.0
     let _ = scene.step_with(s, mut sh, ui.OutlineText {}, screen)
     scene.input_with(mut s, .Key { key: .Space }, screen, handle)
     assert s.workspace.timeline == 298.0
@@ -372,7 +378,7 @@ test "workspace limits preserve small window controls and restore preferred size
         let .Some(agent) = scene.rect_of(row.child("agent")) else { assert false; return }
         let .Some(settings) = scene.rect_of(row.child("agent").child("head").child("settings")) else { assert false; return }
         let .Some(fit) = scene.rect_of(desk.child("timeline").child("bar").child("fit")) else { assert false; return }
-        assert preview.w >= 368.0 && preview.h >= 330.0
+        assert preview.w >= 350.0 && preview.h >= 270.0
         assert settings.x+settings.w <= width && agent.x+agent.w == width
         let .Some(boundary) = scene.rect_of(grip_id(.Agent)) else { assert false; return }
         assert fit.x+fit.w <= boundary.x && boundary.x == agent.x-4.0

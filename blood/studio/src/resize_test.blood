@@ -1,0 +1,303 @@
+namespace studio
+
+test "workspace shows the complete remote destination beside cancel with a pinned reference" {
+    let .Some(s) = sharing_example() else { assert false; return }
+    s.workspace.dock = .Above
+    s.workspace.agent = 264.0
+    s.workspace.timeline = 470.0
+    s.model = "@copilot/${"W".repeat(128)}"
+    s.provider_tab = .Copilot
+    s.models = .Ready { names: [s.model.clone()] }
+    assert model_ready(s)
+    act(mut s, .Reference { event: .Drop { id: "source" } })
+    act(mut s, .Sharing { event: .Open })
+    act(mut s, .Sharing { event: .Choose { scope: .Once } })
+    act(mut s, .Dismiss)
+    assert name_approval(s).is_some()
+    let scene = ui.Scene.open<Action>(4096, 1050.0, 700.0+titlebar_height())
+    scene.prefer(.Instant)
+    let sh = ui.FakeShell {}
+    let box = composer_id(.Above)
+    let cancel = box.child("actions").child("cancel").child("hit")
+    let field = question_id(.Above)
+    setup_click(mut scene, mut s, field)
+    scene.input_with(mut s, .Key { key: .Enter }, screen, handle)
+    let _ = scene.step_with(s, mut sh, ui.OutlineText {}, screen)
+    assert s.disclosure is .Confirming { .. } && s.chat is .Idle
+    for i in 0..3 {
+        if !reveal_composer(mut scene, mut s) { break }
+        scene.invalidate()
+        let _ = scene.step_with(s, mut sh, ui.OutlineText {}, screen)
+    }
+    assert scene.focused() == cancel
+    let _ = scene.step_with(s, mut sh, ui.OutlineText {}, screen)
+    let .Some(view) = scene.rect_of(agent_id(.Above).child("composer")) else { assert false; return }
+    let .Some(label) = scene.rect_of(box.child("destination")) else { assert false; return }
+    let .Some(row) = scene.rect_of(box.child("actions")) else { assert false; return }
+    assert label.h > 60.0
+    assert label.y >= view.y && label.y+label.h <= row.y
+    assert row.y+row.h <= view.y+view.h
+    scene.input_with(mut s, .Key { key: .Tab }, screen, handle)
+    assert scene.focused() == box.child("actions").child("send").child("hit")
+    scene.input_with(mut s, .Key { key: .Tab, mods: ui.Mods { shift: true } }, screen, handle)
+    assert scene.focused() == cancel
+    let list = agent_id(.Above).child("composer")
+    let start = scene.scroll_of(list)
+    assert start > 0.0
+    scene.input_with(mut s, .Wheel { x: view.x+70.0, y: view.y+105.0, dy: -125.0 }, screen, handle)
+    let _ = scene.step_with(s, mut sh, ui.OutlineText {}, screen)
+    assert scene.scroll_of(list) < start && !reveal_composer(mut scene, mut s)
+    scene.input_with(mut s, .Key { key: .Escape }, screen, handle)
+    let _ = scene.step_with(s, mut sh, ui.OutlineText {}, screen)
+    for i in 0..3 {
+        if !reveal_composer(mut scene, mut s) { break }
+        scene.invalidate()
+        let _ = scene.step_with(s, mut sh, ui.OutlineText {}, screen)
+    }
+    assert scene.focused() == field && s.disclosure is .Editing
+    assert s.dialogue.reference is .Some("source") && name_approval(s).is_some()
+    assert s.sequence == 0 && s.question.value == "What is in Media?"
+}
+
+test "workspace does not steal focus back from a later keyboard or pointer action" {
+    let .Some(s) = sharing_example() else { assert false; return }
+    let scene = ui.Scene.open<Action>(4096, 1050.0, 700.0+titlebar_height())
+    scene.prefer(.Instant)
+    let sh = ui.FakeShell {}
+    let field = question_id(.Right)
+    let send = composer_id(.Right).child("actions").child("send").child("hit")
+    setup_click(mut scene, mut s, field)
+    scene.input_with(mut s, .Key { key: .Enter }, screen, handle)
+    let _ = scene.step_with(s, mut sh, ui.OutlineText {}, screen)
+    scene.input_with(mut s, .Key { key: .Tab }, screen, handle)
+    assert scene.focused() == send
+    let _ = reveal_composer(mut scene, mut s)
+    assert scene.focused() == send
+    scene.input_with(mut s, .Key { key: .Escape }, screen, handle)
+    let _ = scene.step_with(s, mut sh, ui.OutlineText {}, screen)
+    assert s.disclosure is .Editing
+    let grip = grip_id(.Timeline)
+    setup_click(mut scene, mut s, grip)
+    assert scene.focused() == grip
+    let _ = reveal_composer(mut scene, mut s)
+    assert scene.focused() == grip && s.sequence == 0 && s.rev == 1
+}
+
+test "workspace keeps Latest, settings and layout reachable while reading at minimum Agent width" {
+    for dock in [Dock.Left, Dock.Right, Dock.Above] {
+        let .Some(s) = example() else { assert false; return }
+        s.workspace.dock = dock
+        s.workspace.agent = 264.0
+        s.workspace.timeline = 470.0
+        s.model = "local"
+        s.composer = loaded_skills([])
+        for i in 0..8 { completed_question(mut s, "How much time is left in part $i?") }
+        s.question.set("Keep this")
+        let scene = ui.Scene.open<Action>(4096, 1050.0, 700.0+titlebar_height())
+        scene.prefer(.Instant)
+        let sh = ui.FakeShell {}
+        let _ = scene.step_with(s, mut sh, ui.OutlineText {}, screen)
+        let details = chat_details_id(dock)
+        let .Some(range) = scene.scroll_range_of(details) else { assert false; return }
+        assert follow_chat(mut scene, mut s)
+        assert scene.eph.scroll_by(details, -155.0, range.most, scene.now_ns)
+        assert follow_chat(mut scene, mut s) && s.dialogue.scroll is .Reading
+        scene.invalidate()
+        let _ = scene.step_with(s, mut sh, ui.OutlineText {}, screen)
+        let head = agent_id(dock).child("head")
+        let latest = head.child("chats").child("latest").child("hit")
+        let settings = head.child("settings").child("hit")
+        let layout = head.child("dock").child("hit")
+        let .Some(bounds) = scene.rect_of(head) else { assert false; return }
+        let right = bounds.x
+        for id in [latest, head.child("chats").child("tools").child("hit"), layout, settings] {
+            let .Some(r) = scene.rect_of(id) else { assert false; return }
+            assert r.w >= 26.0 && r.x >= right && r.x+r.w <= bounds.x+bounds.w-4.0
+            right = r.x+r.w
+        }
+        setup_click(mut scene, mut s, latest)
+        assert s.dialogue.scroll is .Jump && follow_chat(mut scene, mut s)
+        setup_click(mut scene, mut s, settings)
+        assert s.popup is .Settings { page: .Agent { .. } }
+        let _ = scene.step_with(s, mut sh, ui.OutlineText {}, screen)
+        scene.input_with(mut s, .Key { key: .Escape }, screen, handle)
+        setup_click(mut scene, mut s, head.child("hide").child("hit"))
+        assert !s.right && s.popup is .Closed
+        act(mut s, .Full)
+        assert s.full
+        act(mut s, .Full)
+        act(mut s, .Sidebar { left: false })
+        setup_click(mut scene, mut s, layout)
+        assert s.workspace.dock != dock
+        assert s.rev == 1 && s.frame == 0 && s.question.value == "Keep this" && s.dialogue.turns.len() == 8
+    }
+}
+
+test "workspace keeps the animation explanation in the short discussion with its pinned asset" {
+    let .Some(doc) = animation_project() else { assert false; return }
+    let .Some(s) = visual_sample(doc) else { assert false; return }
+    s.workspace.dock = .Above
+    s.workspace.agent = 264.0
+    s.workspace.timeline = 470.0
+    act(mut s, .Reference { event: .Drop { id: "art" } })
+    set_question(mut s.question, ANIMATE)
+    let scene = ui.Scene.open<Action>(4096, 1050.0, 700.0+titlebar_height())
+    scene.prefer(.Instant)
+    let sh = ui.FakeShell {}
+    let _ = scene.step_with(s, mut sh, ui.OutlineText {}, screen)
+    let details = chat_details_id(.Above)
+    assert scene.rect_of(details.child("animation")).is_some()
+    let .Some(view) = scene.rect_of(details) else { assert false; return }
+    scene.input_with(mut s, .Wheel { x: view.x+60.0, y: view.y+20.0, dy: 500.0 }, screen, handle)
+    let _ = scene.step_with(s, mut sh, ui.OutlineText {}, screen)
+    let .Some(info) = scene.rect_of(details.child("animation")) else { assert false; return }
+    assert info.y+info.h <= view.y+view.h && info.y+info.h > view.y
+    assert s.dialogue.reference is .Some("art") && s.chat is .Idle && s.question.value == ANIMATE
+}
+
+test "workspace keeps remote disclosure and cancellation reachable above a tall timeline" {
+    for text in [RESEARCH_QUESTION, SCENE_REQUEST, "Remove my name from this clip"] {
+        let .Some(s) = sharing_example() else { assert false; return }
+        s.workspace.dock = .Above
+        s.workspace.agent = 264.0
+        s.workspace.timeline = 470.0
+        act(mut s, .Select { index: 0 })
+        set_question(mut s.question, text)
+        let height = 700.0+titlebar_height()
+        let scene = ui.Scene.open<Action>(4096, 1050.0, height)
+        scene.prefer(.Instant)
+        let sh = ui.FakeShell {}
+        let box = composer_id(.Above)
+        let cancel = box.child("actions").child("cancel").child("hit")
+        setup_click(mut scene, mut s, question_id(.Above))
+        scene.input_with(mut s, .Key { key: .Enter }, screen, handle)
+        let _ = scene.step_with(s, mut sh, ui.OutlineText {}, screen)
+        assert s.disclosure is .Confirming { .. } && s.chat is .Idle
+        let .Some(view) = scene.rect_of(agent_id(.Above)) else { assert false; return }
+        let .Some(label) = scene.rect_of(box.child("destination")) else { assert false; return }
+        let .Some(row) = scene.rect_of(box.child("actions")) else { assert false; return }
+        let .Some(content) = scene.rect_of(box) else { assert false; return }
+        assert label.y >= view.y+48.0 && label.y+label.h <= row.y
+        assert row.y+row.h <= content.y+content.h
+        assert row.y+row.h <= view.y+view.h-4.0
+        assert scene.focused() == cancel
+        scene.input_with(mut s, .Key { key: .Escape }, screen, handle)
+        let _ = scene.step_with(s, mut sh, ui.OutlineText {}, screen)
+        assert s.disclosure is .Editing && s.question.value == text && s.rev == 1 && s.sequence == 0
+        assert scene.focused() == question_id(.Above)
+    }
+}
+
+test "workspace can remove a long pinned asset at minimum Agent width" {
+    let .Some(s) = example() else { assert false; return }
+    s.workspace.agent = 264.0
+    s.workspace.dock = .Above
+    s.workspace.timeline = 470.0
+    s.composer = loaded_skills([])
+    s.project.assets[0].name = .Some("WWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWW.png")
+    act(mut s, .Reference { event: .Drop { id: "source" } })
+    let scene = ui.Scene.open<Action>(4096, 1050.0, 700.0+titlebar_height())
+    scene.prefer(.Instant)
+    let sh = ui.FakeShell {}
+    let _ = scene.step_with(s, mut sh, ui.OutlineText {}, screen)
+    let chip = composer_id(.Above).child("reference")
+    let remove = chip.child("remove").child("hit")
+    let .Some(bounds) = scene.rect_of(chip) else { assert false; return }
+    let .Some(r) = scene.rect_of(remove) else { assert false; return }
+    assert r.x+r.w <= bounds.x+bounds.w
+    setup_click(mut scene, mut s, remove)
+    assert s.dialogue.reference.is_none() && s.past.is_empty()
+}
+
+test "workspace keeps Agent and transport controls inside the smallest supported panels" {
+    for dock in [Dock.Above, Dock.Right, Dock.Left] {
+        let .Some(s) = example() else { assert false; return }
+        s.workspace.dock = dock
+        s.workspace.agent = 264.0
+        s.workspace.timeline = 470.0
+        s.models = .Unavailable
+        set_question(mut s.question, "A draft\nwith\nfour\nlines")
+        s.composer = loaded_skills([])
+        let height = 700.0+titlebar_height()
+        let scene = ui.Scene.open<Action>(4096, 1050.0, height)
+        scene.prefer(.Instant)
+        let sh = ui.FakeShell {}
+        let _ = scene.step_with(s, mut sh, ui.OutlineText {}, screen)
+        let a = agent_id(dock)
+        let box = composer_id(dock)
+        let .Some(side) = scene.rect_of(a) else { assert false; return }
+        let .Some(details) = scene.rect_of(chat_details_id(dock)) else { assert false; return }
+        assert details.h >= 35.0
+        let .Some(paper) = scene.rect_of(box) else { assert false; return }
+        assert paper.y >= details.y+details.h && paper.y+paper.h <= side.y+side.h
+        for id in [a.child("head").child("settings"), a.child("head").child("dock"), box.child("reconnect"),
+            box.child("inspect").child("asset"), box.child("actions").child("ask"), model_trigger(dock)] {
+            let .Some(r) = scene.rect_of(id) else { assert false; return }
+            assert r.x >= side.x+4.0 && r.x+r.w <= side.x+side.w-4.0
+            assert r.y >= side.y && r.y+r.h <= side.y+side.h-4.0
+        }
+        setup_click(mut scene, mut s, box.child("reconnect").child("hit"))
+        assert s.models is .Checking { id: 1 }
+        finish_models(mut s, 1, "[\"model\"]")
+        setup_click(mut scene, mut s, model_trigger(dock))
+        assert s.popup is .ModelPicker
+        let _ = scene.step_with(s, mut sh, ui.OutlineText {}, screen)
+        scene.input_with(mut s, .Key { key: .Escape }, screen, handle)
+        let _ = scene.step_with(s, mut sh, ui.OutlineText {}, screen)
+        assert s.popup is .Closed && scene.focused() == model_trigger(dock)
+        s.workspace.agent = 560.0
+        s.workspace.media = 222.0
+        scene.invalidate()
+        let _ = scene.step_with(s, mut sh, ui.OutlineText {}, screen)
+        let transport = project_deck().child("preview").child("transport")
+        let .Some(duration) = scene.rect_of(transport.child("timer").child("duration")) else { assert false; return }
+        let .Some(start) = scene.rect_of(transport.child("start")) else { assert false; return }
+        assert duration.x+duration.w <= start.x
+        act(mut s, .Sidebar { left: true })
+        scene.invalidate()
+        let _ = scene.step_with(s, mut sh, ui.OutlineText {}, screen)
+        let track = ui.Id.root().child("workspace").child("editor").child("workspace").child("desk").child("timeline")
+        let .Some(bounds) = scene.rect_of(track) else { assert false; return }
+        let .Some(fit) = scene.rect_of(track.child("bar").child("fit")) else { assert false; return }
+        assert fit.x+fit.w <= bounds.x+bounds.w-4.0
+        setup_click(mut scene, mut s, track.child("bar").child("note").child("hit"))
+        assert s.popup is .Tool { tool: .Note } && s.frame == 0 && s.rev == 1
+        assert s.question.value == "A draft\nwith\nfour\nlines"
+    }
+}
+
+test "workspace matches reference resize limits and restores the requested dimensions" {
+    for dock in [Dock.Right, Dock.Left, Dock.Above] {
+        let .Some(s) = example() else { assert false; return }
+        s.workspace.dock = dock
+        s.question.set("Keep my draft")
+        let height = 700.0+titlebar_height()
+        let scene = ui.Scene.open<Action>(4096, 1050.0, height)
+        scene.prefer(.Instant)
+        let sh = ui.FakeShell {}
+        let _ = scene.step_with(s, mut sh, ui.OutlineText {}, screen)
+        scene.input_with(mut s, .Focus { id: grip_id(.Agent) }, screen, handle)
+        scene.input_with(mut s, .Key { key: .Home }, screen, handle)
+        let _ = scene.step_with(s, mut sh, ui.OutlineText {}, screen)
+        let .Some(side) = scene.rect_of(agent_id(dock)) else { assert false; return }
+        assert side.w == 264.0
+        scene.input_with(mut s, .Key { key: .End }, screen, handle)
+        let _ = scene.step_with(s, mut sh, ui.OutlineText {}, screen)
+        assert s.workspace.agent == 428.0
+        scene.input_with(mut s, .Focus { id: grip_id(.Media) }, screen, handle)
+        scene.input_with(mut s, .Key { key: .End }, screen, handle)
+        let _ = scene.step_with(s, mut sh, ui.OutlineText {}, screen)
+        let g = geometry(s, 1050.0, height)
+        assert g.media.size == 370.0 && g.agent.size == 330.0 && g.viewer_width == 350.0
+        scene.input_with(mut s, .Key { key: .Enter }, screen, handle)
+        let _ = scene.step_with(s, mut sh, ui.OutlineText {}, screen)
+        assert geometry(s, 1050.0, height).agent.size == 428.0
+        scene.input_with(mut s, .Focus { id: grip_id(.Timeline) }, screen, handle)
+        scene.input_with(mut s, .Key { key: .End }, screen, handle)
+        let _ = scene.step_with(s, mut sh, ui.OutlineText {}, screen)
+        let .Some(grip) = scene.rect_of(grip_id(.Timeline)) else { assert false; return }
+        assert (grip.y+4.0-(height-336.0)).abs() < 0.1
+        assert geometry(s, 1400.0, 1000.0+titlebar_height()).timeline.size == 470.0
+        assert s.rev == 1 && s.frame == 0 && s.question.value == "Keep my draft" && s.past.is_empty()
+    }
+}

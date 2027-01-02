@@ -76,6 +76,7 @@ pub enum ChatPage { Conversation, History }
 
 pub struct Dialogue {
     scroll: ChatScroll = .Jump
+    reveal: ComposerReveal = .Free
     focus: DraftFocus = .Away
     viewport: DraftViewport = .Caret
     paste: Option<ui.FieldChange> = .None
@@ -847,17 +848,26 @@ priv fn chat_status(s: Editor) -> str {
     }
 }
 
+priv fn compact_status(s: Editor) -> str {
+    match chat_status(s) {
+        "Needs permission" => "Review",
+        "Choose action" => "Choose",
+        text => text.clone(),
+    }
+}
+
 priv fn chat_bar(mut v: ui.View<Action>, s: Editor) {
     let history = s.dialogue.page == .History
     let ready = chat_ready(s)
     v.row("chats", ui.Box { w: .Fill, gap: 1.0, align: .Center }) { mut v =>
+        let width = geometry(s, v.width(), v.height()).agent.size
         if !history && s.dialogue.scroll is .Reading {
             button(mut v, s, "latest", "Latest", "ArrowDown", .Latest, 28.0, 29.0)
             v.rect("space", ui.Box { w: .Fill })
+        } else if width < 320.0 {
+            v.rect("space", ui.Box { w: .Fill })
         } else {
-            let status = chat_status(s)
-            if status == "Needs permission" && geometry(s, v.width(), v.height()).agent.size < 365.0 { status = "Review" }
-            else if status == "Choose action" && geometry(s, v.width(), v.height()).agent.size < 365.0 { status = "Choose" }
+            let status = if width < 365.0 { compact_status(s) } else { chat_status(s) }
             v.text_box("status", status, .Fill, fixed(16.0), v.style(ui.Style { font: face(12.0, 0), color: ink(s, DIM), clip_children: true }))
         }
         button(mut v, s, "tools", "Timeline tools", "SlidersHorizontal", .Panel { panel: .Agent }, 27.0, 29.0)
@@ -892,7 +902,10 @@ pub fn chat_panel(mut v: ui.View<Action>, s: Editor) {
         else { "For model requests, $provider receives your question, recent discussion, edit outcomes, timeline and matching skill instructions. Check Timeline context before sending." }
     let count = s.dialogue.turns.len()
     if count == 0 && !choosing {
-        label(mut v, s, "What would you like to edit?", 16.0, 2)
+        let layout = geometry(s, v.width(), v.height())
+        if s.workspace.dock != .Above || layout.viewer_height >= 330.0 {
+            label(mut v, s, "What would you like to edit?", if layout.agent.size < 310.0 { 14.0 } else { 16.0 }, 2)
+        }
         for choice in [PromptChoice.Summary, PromptChoice.Trims] {
             let title = if choice == .Summary { "Summarize this cut" } else { "Suggest tighter trims" }
             let glyph = if choice == .Summary { "ListVideo" } else { "Scissors" }
@@ -917,6 +930,11 @@ pub fn chat_panel(mut v: ui.View<Action>, s: Editor) {
         label(mut v, s, "Skill request for ${model_destination(s.model)}", 13.0, 2)
         v.text_box("payload", std.json.encode_pretty(json(draft.skill_prompt)), .Fill, .Hug,
             v.style(ui.Style { font: face(13.0, 0), color: ink(s, TEXT) }))
+    }
+    if s.chat is .Idle && s.workspace.dock == .Above && geometry(s, v.width(), v.height()).viewer_height < 450.0 {
+        let scenes = scene_request(s, route)
+        let animation: Option<AnimationBrief> = if scenes.is_none() { animation_request(s, route) } else { .None }
+        composer_notices(mut v, s, route, choosing, remote_request(s, route), scenes, animation)
     }
 }
 
@@ -970,6 +988,31 @@ priv fn composer_send(mut v: ui.View<Action>, s: Editor, title: str, enabled: bo
     }
 }
 
+// When the timeline leaves only a short Agent panel, show these explanations
+// in the scrolling discussion so that the destination and actions stay together.
+priv fn composer_notices(mut v: ui.View<Action>, s: Editor, route: DraftRoute, choosing: bool, remote: bool,
+    scenes: Option<SceneRequest>, animation: Option<AnimationBrief>) {
+    let style = v.style(ui.Style { font: face(12.0, 1), color: ink(s, TEXT) })
+    if choosing && route is .Web { request } {
+        let hint = if network_question(request.masked) { "Address hidden. Check the HTTPS root only. No page content or redirects." }
+            else if remote { "Address hidden. Review before sharing page text." }
+            else { "Address hidden. Ollama can read a page excerpt." }
+        if !network_question(request.masked) && scene_intent(request.masked) is .Some(mode) { hint.push(" ${scene_notice(SceneRequest { mode, brief: SceneBrief {} })}") }
+        v.text_box("web", hint, .Fill, .Hug, style)
+    } else if (!remote || route is .Skill { .. }) && !route_label(route, s.question.value).is_empty() {
+        v.text_box("match", route_label(route, s.question.value), .Fill, .Hug, style)
+    }
+    if scenes is .Some(request) {
+        v.text_box("scenes", scene_notice(request), .Fill, .Hug, style)
+    } else if animation is .Some(brief) {
+        let info = animation_problem(s, brief)
+        if info.is_empty() { info = "Offline animation preview. The model gets text only. Review before adding to Media." }
+        v.text_box("animation", info, .Fill, .Hug, style)
+    } else if visual_request(route, s.question.value) {
+        v.text_box("inspection", "The model gets region bounds and motion. Images and detected words stay local.", .Fill, .Hug, style)
+    }
+}
+
 pub fn chat_box(mut v: ui.View<Action>, s: Editor) {
     let idle = s.chat is .Idle
     let route = draft_route(s)
@@ -980,60 +1023,50 @@ pub fn chat_box(mut v: ui.View<Action>, s: Editor) {
     let included = remote && !choosing && !(route is .DraftSkill) && scenes.is_none() && name_approval(s).is_some()
     let visual = idle && s.dialogue.page == .Conversation && visual_request(route, s.question.value)
     let animation: Option<AnimationBrief> = if scenes.is_none() && idle && s.dialogue.page == .Conversation { animation_request(s, route) } else { .None }
-    let extra: f32 = if remote && route is .Skill { .. } { 32.0 } else { 0.0 }
-    if visual || animation.is_some() { extra += 34.0 }
-    if scenes.is_some() { extra += 49.0 }
-    if choosing { extra += 68.0 }
-    if included { extra += 19.0 }
-    if confirming { extra += if s.model.len() > 32 { 54.0 } else { 24.0 } }
     let attached = s.dialogue.page == .Conversation && s.dialogue.reference.is_some()
     let layout = geometry(s, v.width(), v.height())
     let width = layout.agent.size-46.0
     let rows = draft_rows(mut v, s.question.value, width-4.0)
     let height = if s.workspace.dock == .Above { layout.viewer_height } else { v.height()-titlebar_height()-TOOLBAR_HEIGHT }
     let compact = height < 450.0
+    let extra = 0.0f32
+    if !compact {
+        if remote && route is .Skill { .. } { extra += 32.0 }
+        if visual || animation.is_some() { extra += if width < 260.0 { 64.0 } else { 48.0 } }
+        if scenes.is_some() { extra += if width < 260.0 { 80.0 } else { 49.0 } }
+        if choosing { extra += if width < 260.0 { 112.0 } else { 68.0 } }
+        if !choosing && !route_label(route, s.question.value).is_empty() && idle && !remote { extra += if width < 260.0 { 35.0 } else { 19.0 } }
+    }
+    if included { extra += 19.0 }
+    if confirming { extra += if s.model.len() > 32 { 54.0 } else { 24.0 } }
     let reconnect = idle && s.dialogue.page == .Conversation && missing_model(s)
     if reconnect { extra += 28.0 }
-    let visible = std.num.clamp(rows.len(), if compact { 1u64 } else { 4u64 }, if height < 600.0 { 4u64 } else { 7u64 })
-    extra += (visible.to_f32()-4.0)*21.0
-    if !choosing && !route_label(route, s.question.value).is_empty() && idle && !remote { extra += 19.0 }
     if remote { extra += 30.0 }
-    v.col("composer", ui.Box { h: fixed((if attached { 237.0 } else { 191.0 })+extra),
+    // Reserve space for the header and at least two lines of the chat.
+    // Keep one editable row even with a reference and remote disclosure.
+    let base = (if attached { 153.0 } else { 107.0 })+extra
+    let budget = height-if compact { 88.0 } else { 104.0 }
+    let max_rows = std.num.clamp((budget-base)/21.0, 1.0, if height < 600.0 { 4.0 } else { 7.0 }).to_u64()
+    let visible = std.num.min(max_rows, std.num.max(rows.len(), if compact { 1u64 } else { 4u64 }))
+    let wanted = base+visible.to_f32()*21.0
+    v.scroll("composer", ui.Box { h: fixed(std.num.min(wanted, budget)),
         pad: ui.Insets { left: 12.0, top: 6.0, right: 12.0, bottom: 12.0 } }) { mut v =>
-        v.col("box", ui.Box { h: .Fill, pad: ui.Insets.all(11.0), style: paint(mut v, s, 0xf1f3f7, 11.0, OUTLINE) }) { mut v =>
+        v.col("box", ui.Box { min_h: wanted-18.0, pad: ui.Insets.all(11.0), style: paint(mut v, s, 0xf1f3f7, 11.0, OUTLINE) }) { mut v =>
             if attached && s.dialogue.reference is .Some(id) {
                 reference_chip(mut v, s, id)
                 v.rect("after-chip", ui.Box { h: fixed(6.0) })
             }
             question_field(mut v, s, rows, visible, attached)
             if s.dialogue.page == .Conversation && idle {
-                if choosing && route is .Web { request } {
-                    let hint = if network_question(request.masked) { "Address hidden. Check the HTTPS root only. No page content or redirects." }
-                        else if remote { "Address hidden. Review before sharing page text." }
-                        else { "Address hidden. Ollama can read a page excerpt." }
-                    if !network_question(request.masked) && scene_intent(request.masked) is .Some(mode) { hint.push(" ${scene_notice(SceneRequest { mode, brief: SceneBrief {} })}") }
-                    v.text_box("web", hint, .Fill, .Hug, v.style(ui.Style { font: face(12.0, 1), color: ink(s, TEXT) }))
-                } else if (!remote || route is .Skill { .. }) && !route_label(route, s.question.value).is_empty() {
-                    v.text_box("match", route_label(route, s.question.value), .Fill, .Hug,
-                        v.style(ui.Style { font: face(12.0, 1), color: ink(s, TEXT) }))
-                }
-                if scenes is .Some(request) {
-                    v.text_box("scenes", scene_notice(request), .Fill, .Hug, v.style(ui.Style { font: face(12.0, 1), color: ink(s, TEXT) }))
-                } else if animation is .Some(brief) {
-                    let info = animation_problem(s, brief)
-                    if info.is_empty() { info = "Offline animation preview. The model gets text only. Review before adding to Media." }
-                    v.text_box("animation", info, .Fill, .Hug, v.style(ui.Style { font: face(12.0, 1), color: ink(s, TEXT) }))
-                } else if visual {
-                    v.text_box("inspection", "The model gets region bounds and motion. Images and detected words stay local.", .Fill, .Hug,
-                        v.style(ui.Style { font: face(12.0, 1), color: ink(s, TEXT) }))
-                }
+                if !compact { composer_notices(mut v, s, route, choosing, remote, scenes, animation) }
                 if remote { sharing_button(mut v, s, included, scenes.is_some(), choosing) }
                 if reconnect {
                     let local = s.provider_tab == .Ollama
                     let title = if !local { "${provider_name(s.provider_tab)} unavailable · Reconnect" }
                         else if s.model.is_empty() { "Ollama unavailable · Retry" } else { "Model unavailable · Retry" }
                     let retry = if local { Action.RetryModels } else { Action.Setup { event: .Agent } }
-                    button(mut v, s, "reconnect", title, "RefreshCw", move retry, 228.0, 28.0, title, TRANSPARENT, TRANSPARENT, 14.0, chat_ready(s))
+                    let caption = if width < 240.0 && !local { "Reconnect ${provider_name(s.provider_tab)}" } else { title.clone() }
+                    button(mut v, s, "reconnect", title, "RefreshCw", move retry, std.num.min(width, 228.0), 28.0, caption, TRANSPARENT, TRANSPARENT, 14.0, chat_ready(s))
                 }
             }
             v.rect("space", ui.Box { h: .Fill })

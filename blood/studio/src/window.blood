@@ -171,8 +171,12 @@ priv fn update(mut s: Editor, move msg: Action, mut cmds: ui.Cmds<Action>) {
     if previous is .Closed && s.popup is .Sharing {
         cmds.focus(ui.Id.root().child("workspace").child("sharing").child("paper").child("heading").child("done").child("hit"))
     }
-    if (previous is .Sharing && s.popup is .Closed) || cancelling { cmds.focus(question_id(s.workspace.dock)) }
+    if (previous is .Sharing && s.popup is .Closed) || cancelling {
+        s.dialogue.reveal = .Draft
+        cmds.focus(question_id(s.workspace.dock))
+    }
     if sending && s.disclosure is .Confirming { .. } {
+        s.dialogue.reveal = .Cancel
         cmds.focus(composer_id(s.workspace.dock).child("actions").child("cancel").child("hit"))
     }
     if drafting || (refining && s.review is .Idle) || (sending && s.chat is .Queued { .. } | .Web { .. }) || (stopping && s.chat is .Idle | .Cancelling { .. }) {
@@ -724,10 +728,11 @@ pub fn next_frame(mut r: ui.app.Runner<ui.app.Main, Action>, mut s: Editor) -> b
         let revealed = reveal_note(mut slot.session.scene, mut s)
         let cut = reveal_join(mut slot.session.scene, mut s)
         let reports = follow_reports(mut slot.session.scene, mut s)
+        let composer = reveal_composer(mut slot.session.scene, mut s)
         let hint = cut_hint(slot.session.scene, s)
         let changed = hint != s.cut_hint
         s.cut_hint = hint
-        if follow_chat(mut slot.session.scene, mut s) || revealed || cut || reports || edit || changed {
+        if follow_chat(mut slot.session.scene, mut s) || composer || revealed || cut || reports || edit || changed {
             slot.session.scene.invalidate()
             slot.session.dirty = true
         }

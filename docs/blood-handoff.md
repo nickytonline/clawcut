@@ -22,6 +22,10 @@ The January 1 comparison used Electron `57d69aa` and a native development build 
 - Check **Transcript** from Assets and the project menu, search and jump, loading timestamped text, marker editing, preview captions and caption export independently. Successful speech indexing or MCP search covers only part of this workflow.
 - Compare the initial Agent view with the same model and connection state. Check typing, history, context, prompts, attachments, suggestions and the model picker without a preliminary navigation step.
 
+At 1050 × 700, Electron `dfd94e2` on macOS arm64 and Blood on Linux arm64 (Xvfb) allowed an Agent width of 264 to 428 points with Project at 272. Expanding Project to 370 limited Agent to 330; resetting Project restored 428. In all three docks the tallest visible timeline was 336 points. The [workspace](../blood/studio/src/workspace.blood) keeps the preferred height (240 to 470) while limiting the visible timeline to 48% of the content height.
+
+For the shortest Agent panel, dock it above the timeline and maximize timeline height. Check the discussion and the message area separately with the wheel and keyboard. With **Send without asking** off, attach an asset and include media names for one request. Verify the destination, Tab from **Cancel** to **Send once**, then press Escape. The draft, attachment and sharing choice should survive. The Linux check used a simulated subscription catalog with a 128-character model name and no external network.
+
 ### Earlier checkpoints through #137
 
 The base `feat/blood-port` includes `origin/main` through `38ebfc2`, [pause review #131](https://github.com/nickytonline/clawcut/pull/131) and the [SQLite cache #132](https://github.com/nickytonline/clawcut/pull/132). The following PRs build on each other in order. The last row includes all five changes.

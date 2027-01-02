@@ -41,7 +41,9 @@ To try **Extract audio**, add a video with sound to the timeline and split it. S
 
 To try an agent, [enable local OpenClaw](docs/desktop.md#ask-openclaw-from-the-native-panel) or launch with `--connect` and choose [MCP → Connect an agent](docs/desktop.md#verify-the-native-client). Copy your client’s instructions and keep the session path private. Leave **Access** on **Review**. Ask *“How many clips are on my timeline?”* Then try *“Add a two-second title reading Flight analytics at the beginning.”* Review the proposal in the window. **Decline** keeps the cut unchanged. **Apply changes** adds 60 frames. One undo removes the title.
 
-Drag a divider to resize Media, Agent or the timeline. With the divider focused, use the arrow keys to resize, Home or End for the limits, and Enter or Space to reset. The dock button in the Agent heading cycles between the left side, above the timeline and the right side. The editor remembers the dock on this device.
+Drag a divider to resize Project, Agent or the timeline. With the divider focused, use the arrow keys to resize, Home or End for the limits, and Enter or Space to reset. When the window shrinks, the panels keep their preferred sizes for when there’s room again. The dock button in the Agent heading cycles between the left side, above the timeline and the right side. The editor remembers the dock on this device.
+
+If the Agent panel is short, scroll the discussion to read details about a request. You can scroll the message area separately to review an attachment or the destination of a remote request. When asked to confirm, press **Escape** to return to the draft.
 
 Zoom in on the timeline, then scroll sideways over a track or hold **Shift** and turn the mouse wheel. This moves the view while the playhead stays put. With the ruler focused, press **Page Down** or **Page Up** to move one screen at a time. Choose **Fit timeline** to see the whole cut again. On Linux, use Shift+wheel or the page keys.
 
