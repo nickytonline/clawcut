@@ -1,0 +1,60 @@
+{
+  "version": 1,
+  "size": [320, 180],
+  "rate": "24",
+  "media": {
+    "shotA": "media/shot-a.mp4",
+    "shotB": "media/shot-b.mp4",
+    "overlay": "media/overlay.mp4",
+    "voice": "media/voice.wav",
+    "music": "media/music.wav"
+  },
+  "clips": [
+    {
+      "id": "first",
+      "src": "shotA",
+      "at": 0,
+      "in": 0,
+      "duration": 24,
+      "track": 0
+    },
+    {
+      "id": "second",
+      "src": "shotB",
+      "at": 24,
+      "in": 4,
+      "duration": 20,
+      "track": 0
+    },
+    {
+      "id": "overlayTake",
+      "src": "overlay",
+      "at": 12,
+      "in": 0,
+      "duration": 12,
+      "track": 1,
+      "audio": false,
+      "video": true
+    },
+    {
+      "id": "voice1",
+      "src": "voice",
+      "at": 0,
+      "in": 0,
+      "duration": 48,
+      "track": 10,
+      "video": false,
+      "audio": true
+    },
+    {
+      "id": "music1",
+      "src": "music",
+      "at": 0,
+      "in": 0,
+      "duration": 72,
+      "track": 11,
+      "video": false,
+      "audio": true
+    }
+  ]
+}
