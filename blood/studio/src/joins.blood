@@ -8,6 +8,7 @@ namespace studio
 pub enum JoinOrder { Timeline, Longest }
 
 pub struct JoinReview {
+    opened: u64 = 0
     current: Option<str> = .None
     progress: CutProgress = CutProgress {}
     order: JoinOrder = .Timeline
@@ -273,8 +274,12 @@ priv fn join_action(mut s: Editor, revision: i64, key: str, event: JoinAction) {
     let joins = boundaries(s)
     if joins.is_empty() { return }
     let i = current_join(s, joins)
+    if joins[i].key != key { return }
+    apply_join(mut s, joins, i, event)
+}
+
+priv fn apply_join(mut s: Editor, joins: Vec<Boundary>, i: u64, event: JoinAction) {
     let b = joins[i]
-    if b.key != key { return }
     if event is .Mark | .MarkNext | .Restore && !stable_join(s) { return }
     match event {
         .PlayAll => {
@@ -319,14 +324,14 @@ priv fn join_action(mut s: Editor, revision: i64, key: str, event: JoinAction) {
         .Stop => stop_join(mut s)
         .Mark | .MarkNext | .Next => {
             if event is .Mark {
-                remember_mark(mut s.joins.progress, joins, key, !b.reviewed)
+                remember_mark(mut s.joins.progress, joins, b.key, !b.reviewed)
                 return
             }
             for n in 1..joins.len() {
                 let next = joins[(i+n)%joins.len()]
                 if !next.reviewed {
                     if event is .MarkNext {
-                        remember_mark(mut s.joins.progress, joins, key, true)
+                        remember_mark(mut s.joins.progress, joins, b.key, true)
                         s.joins.sequence = .Manual
                     }
                     play_join(mut s, next, .Original, .None)

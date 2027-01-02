@@ -31,6 +31,7 @@ priv fn open_tool(mut s: Editor, tool: EditorTool) {
         }
         let index = current_join(s, joins)
         go_join(mut s, joins[index])
+        s.joins.opened = s.sequence
     }
     if tool == .Note || tool == .Beat || tool == .Phrases {
         s.notes.form = NoteForm {}
@@ -78,7 +79,7 @@ priv fn tool_action(mut s: Editor, tool: EditorTool, msg: Action) -> bool {
         }
         if msg is .Toggle { stop_join(mut s) }
         if msg is .Seek { .. } | .Undo | .Redo { stop_join(mut s); return true }
-        return msg is .JoinReview { .. } | .Monitor
+        return msg is .JoinReview { .. } | .CutKey { .. } | .Monitor
     }
     if tool == .Clip && msg is .Edit { op } {
         return op == "split" || op == "trim" || op == "layout" || op == "fade" || op == "mute" || op == "remove"

@@ -1,0 +1,65 @@
+namespace studio
+
+// Blood 0.0.30 drops MOD_REPEAT when it converts printable keys to Text.
+// Keep the host event alongside dispatch. Suppress only the resulting mark:
+// the jump field still gets repeated text and the host drains IME commits.
+priv fn cut_input(mut window: ui.Window, ev: ui.engine.HostEvent, mut scene: ui.Scene<Action>, mut s: Editor) -> bool
+    needs { ui.WindowHost } {
+    let held = (ev.kind == ui.engine.EV_KEY || ev.kind == ui.engine.EV_TEXT || ev.kind == ui.engine.EV_COMMIT) &&
+        (ev.mods & ui.engine.MOD_REPEAT) != 0
+    ui.engine.route_event_step_with(mut window, ev, mut scene, mut s, screen) { mut editor, move msg, move cmds =>
+        if !held || !(msg is .CutKey { key: .Char { .. }, .. }) {
+            update(mut editor, move msg, mut cmds)
+        }
+        move cmds
+    }
+}
+
+// Runner.next owns its poll buffer and exposes only the resulting actions.
+// During cut review, use the same measurement, presentation and routing
+// steps, keeping access to the event while dispatching the action. Clawcut
+// has one standard window, no shell wakes or Cmds.after timers, and handles
+// both close and app quit through Leave. Playback runs in the outer loop.
+priv fn review_frame(mut r: ui.app.Runner<ui.app.Main, Action>, mut s: Editor) -> bool needs { ui.WindowHost } {
+    if r.should_exit() { return false }
+    r.sh.clear()
+    shell(s, mut r.sh)
+    r.reconcile_windows()
+    let step = r.begin_step()
+    while step is .Draw { slot } {
+        let window = r.take_slot(slot) ?? return false
+        screen(s, mut window.session.scene.draft)
+        r.restore_slot(slot, move window)
+        step = r.after_step_draw()
+    }
+    if r.check_quit_after_step() { return false }
+    let index = r.find_slot(ui.app.MAIN) ?? return false
+    let slot = r.take_slot(index) ?? return false
+    defer r.restore_slot(index, move slot)
+    let _ = slot.sh.set_cursor(slot.session.scene.cursor())
+    let events = std.buf.filled<ui.engine.HostEvent>(64, ui.engine.HostEvent { kind: 0, a: 0, b: 0, mods: 0, t_ns: 0 })
+    let wait = if slot.session.has_work() || slot.sh.has_pending_submit() { 0u64 } else { ui.app.ACTIVE_WAIT_MS }
+    let n = {
+        let into = std.buf.slice_mut<ui.engine.HostEvent>(mut events, 0, 64)
+        slot.sh.poll_window(wait, mut into, mut slot.session.scene, ui.OutlineText {}, false)
+    }
+    let now = ui.WindowHost.now_ns()
+    let close = false
+    for i in 0..n {
+        let ev = events.get(i)
+        if ev.kind == ui.engine.EV_QUIT { close = true; continue }
+        if ev.kind == ui.EV_HIDDEN { slot.sh.set_visible(true); slot.session.invalidate(); continue }
+        if !slot.session.accepts_tick(ev) { continue }
+        if ev.kind != ui.engine.EV_TICK && ev.t_ns == 0 { ev.t_ns = now }
+        if ev.kind == ui.engine.EV_BLUR || ev.kind == ui.engine.EV_FOCUS {
+            act(mut s, .BarWindow { focused: ev.kind == ui.engine.EV_FOCUS })
+        }
+        if !cut_input(mut slot.sh, ev, mut slot.session.scene, mut s) { return false }
+    }
+    if close {
+        ui.dispatch_with(mut slot.session.scene, mut s, .Leave { target: .Close }, screen, handle)
+        if std.os.macos() && s.storage != .Closing { slot.sh.set_visible(true) }
+    }
+    if !slot.session.scene.staged { slot.session.sync_clock(now) }
+    !slot.session.quit()
+}

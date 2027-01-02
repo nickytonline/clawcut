@@ -80,6 +80,7 @@ pub enum Action {
     ClipTrim { event: ClipTrimEvent }
     ClipMove { event: ClipMoveEvent }
     JoinReview { revision: i64, key: str, event: JoinAction }
+    CutKey { revision: i64, review: u64, key: ui.KeyIn }
     UndoRestore { revision: i64 }
     JoinFocus { target: JoinFocus }
     CutUnavailable
@@ -613,6 +614,7 @@ pub fn act(mut s: Editor, move msg: Action) {
         .OpenChat { id } => switch_chat(mut s, .Some(id))
         .Decide { .. } | .PauseReview { .. } | .TrimReview { .. } | .ReviewFocus { .. } | .CancelScan | .CancelRender | .RefineVisual | .ReplaceScenes | .StopExportAndQuit => {}
         .JoinReview { revision, key, event } => join_action(mut s, revision, key, event)
+        .CutKey { revision, review, key } => cut_key(mut s, revision, review, key)
         .CutUnavailable => {}
         .DismissCutHint => if s.cut_hint is .Showing { .. } { s.cut_hint = .Dismissed }
         .JoinNumber { .. } | .JoinFocus { .. } | .InsertText | .Input { .. } => {}
