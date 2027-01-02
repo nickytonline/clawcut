@@ -214,8 +214,9 @@ priv fn gateway_turn(mut g: Gateway, plan: Option<Planning>, end: u64) -> Option
                     if items.len() != 1 { return .None }
                     value(prop(items[0], "message"), "content")
                 } else {
-                    if !approved_subscription(g.root, g.home, job.model) || !names_current(g.root, g.home, job.names) { return .None }
-                    subscription_infer(g.root, job.model, job.ctx, end) ?? return .None
+                    if !approved_provider(g.root, g.home, job.model) || !names_current(g.root, g.home, job.names) { return .None }
+                    if job.model == API_CHOICE { api_infer(g.root, job.ctx, end) ?? return .None }
+                    else { subscription_infer(g.root, job.model, job.ctx, end) ?? return .None }
                 }
                 planner_decision(job.ctx, job.p, text, job.names.is_some(), provider_for(job.model) == .Ollama)
             } else { .Some(Decision { name: "", args: .Null, step: .Finish { reply: DISCOVERED } }) }

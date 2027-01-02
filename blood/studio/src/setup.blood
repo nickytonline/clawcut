@@ -37,6 +37,7 @@ priv fn read_access(mut s: Editor, home: str, root: str, launch_direct: bool) ne
     s.agent_access = AgentSpeechAccess {
         local: read_agent_rule(home, root, .Ollama),
         chatgpt: read_agent_rule(home, root, .ChatGPT),
+        openai: read_agent_rule(home, root, .OpenAI),
         copilot: read_agent_rule(home, root, .Copilot),
     }
     if !s.connected { return }
@@ -151,7 +152,7 @@ priv fn open_setup(mut s: Editor, move event: SetupAction) {
         _ => return,
     }
     s.popup = .Settings { page }
-    if page is .Agent { tab: .Models } { model_action(mut s, .Refresh) }
+    if page is .Agent { tab: .Models } { open_models(mut s) }
 }
 
 priv fn close_setup(mut s: Editor) {
@@ -219,7 +220,7 @@ priv fn setup_action(mut s: Editor, page: SetupPage, move event: SetupAction) {
         if event is .Connect { s.popup = .Settings { page: .Mcp { tab: .Connect, back: .Some(tab) } } }
         if event is .AgentTab { tab: next } {
             s.popup = .Settings { page: .Agent { tab: next } }
-            if next == .Models && next != tab { model_action(mut s, .Refresh) }
+            if next == .Models && next != tab { open_models(mut s) }
             if next == .Skills && next != tab { load_skills(mut s) }
             if next == .Network && s.setup.network.page is .New { load_network(mut s) }
         }
@@ -230,7 +231,10 @@ priv fn setup_action(mut s: Editor, page: SetupPage, move event: SetupAction) {
     }
     let .Mcp { tab, back } = page else { return }
     if event is .Back {
-        if back is .Some(ret) { s.popup = .Settings { page: .Agent { tab: ret } } }
+        if back is .Some(ret) {
+            s.popup = .Settings { page: .Agent { tab: ret } }
+            if ret == .Models && s.model == API_CHOICE { open_models(mut s) }
+        }
         return
     }
     if event is .Tab { tab: next } {

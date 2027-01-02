@@ -122,6 +122,58 @@ test("platform title artwork works without a display or interpreter on PATH", as
 });
 
 test(
+  "native OpenAI API requires an explicit device choice and a key before Gateway discovery",
+  { skip: process.platform === "win32" || /\s/.test(process.execPath), timeout: 30000 },
+  async (t) => {
+    const dir = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), "Blood API ")));
+    t.after(() => fs.rm(dir, { recursive: true, force: true }));
+    const project = path.join(dir, "project");
+    await fs.mkdir(project);
+    const shell = path.join(dir, "openshell.mjs");
+    await fs.writeFile(
+      shell,
+      `#!${process.execPath}\n` +
+        (await fs.readFile(new URL("./studio-agent-fixture.mjs", import.meta.url), "utf8")),
+      { mode: 0o700 },
+    );
+    // Incomplete tool discovery terminates the synthetic Gateway. No question
+    // is queued and the fixture cannot issue an upstream provider request.
+    await fs.writeFile(path.join(dir, "mode"), "missing");
+    const calls = path.join(dir, "calls");
+    for (const [saved, key, expected] of [
+      ["@chatgpt/gpt-4.1-mini", "fixture", 3],
+      ["@openai", "", 8],
+      ["@openai", "bad\nheader", 8],
+      ["@openai", "fixture", 7],
+    ]) {
+      await fs.writeFile(path.join(dir, "model-choice"), saved);
+      const worker = spawn(executable, ["--agent-host"], {
+        cwd: dir,
+        env: {
+          HOME: dir,
+          PATH: path.dirname(process.execPath),
+          OPENAI_API_KEY: key,
+          CLAWCUT_OPENSHELL: shell,
+          CLAWCUT_SESSION: await fs.mkdtemp(path.join(dir, "host-")),
+          CLAWCUT_STUDIO_HOME: dir,
+          CLAWCUT_PROJECT: project,
+          CLAWCUT_AGENT_MODEL: "@openai",
+        },
+        timeout: 6500,
+      });
+      const [status] = await once(worker, "close");
+      assert.equal(status, expected);
+      if (expected === 7) {
+        assert.equal(await fs.readFile(calls, "utf8"), "create get exec setup delete ");
+      } else {
+        await assert.rejects(fs.stat(calls), { code: "ENOENT" });
+      }
+    }
+    assert.deepEqual(await fs.readdir(project), []);
+  },
+);
+
+test(
   "native subscription requests require a matching device choice, profile and authenticated Gateway",
   { skip: process.platform === "win32" || /\s/.test(process.execPath), timeout: 30000 },
   async (t) => {

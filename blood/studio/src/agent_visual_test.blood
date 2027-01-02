@@ -70,7 +70,7 @@ test "visual edit requires a checked report and one authenticated call, never a 
         assert inspected_question(s, id, frozen, bad).is_none()
     }
     let .Some(input) = inspected_question(s, id, frozen, VISUAL_REPORT) else { assert false; return }
-    let .Some(.Plan { p, ctx, .. }) = resolve_request(input, .Some(test_catalog([])), .Subscription) else { assert false; return }
+    let .Some(.Plan { p, ctx, .. }) = resolve_request(input, .Some(test_catalog([])), .Remote) else { assert false; return }
     let body = model_body(ctx, "local")
     assert planner_system(ctx).contains("def edit")
     assert !body.contains("Alex Example") && !body.contains("Sample.mp4") && !body.contains("media/") && body.contains("310")

@@ -268,7 +268,7 @@ test "remote skill drafts confirm the exact discussion even with direct sending 
     let input = draft.skill_prompt.clone()
     assert draft.names.is_none() && input.contains("Aim for a few seconds.")
     assert !input.contains("project") && !input.contains("clips") && !input.contains("assets")
-    assert resolve_request(input,.None,.Subscription).is_some()
+    assert resolve_request(input,.None,.Remote).is_some()
     s.dialogue.turns[0].shared_names = true
     act(mut s,.Sharing {event:.Send})
     let .Confirming { draft: next } = s.disclosure else { assert false; return }

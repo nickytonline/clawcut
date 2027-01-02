@@ -7,7 +7,7 @@ priv const RESEARCH_PAGE: str = r#"{"url":"https://example.com/images/demos?toke
 priv fn research_reply(mut s: Editor, raw: str) -> Option<str> {
     let .Queued { id, revision, .. } = s.chat else { return .None }
     let input = research_input(s, id, revision) ?? return .None
-    let target = if provider_for(s.model) == .Ollama { RequestTarget.Ollama } else { RequestTarget.Subscription }
+    let target = if provider_for(s.model) == .Ollama { RequestTarget.Ollama } else { RequestTarget.Remote }
     let .Some(.Plan { ctx, p, .. }) = resolve_request(input, .Some(test_catalog([])), target) else { return .None }
     let .Some(Decision { step: .Finish { reply }, .. }) = planner_decision(ctx, p, raw) else { return .None }
     s.chat = .Waiting { id, revision, since: 1 }

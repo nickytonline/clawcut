@@ -53,7 +53,7 @@ Zoom in on the timeline, then scroll sideways over a track or hold **Shift** and
 
 With [OpenShell set up](docs/openclaw.md#openshell-setup), try `Read https://example.org` or `Search the web for product demos` in the Blood Agent. Choose **Once** for just that address, **Session** for this project until you close it, or **Project** to also allow connected MCP clients on this device. A redirect can prompt again. **Draft read** and **Draft import** fill the composer. Send the draft yourself, then review any download before adding it to Media. **Undo** removes the imported entry.
 
-With a model selected, ask “What is example.org about?” Open **Timeline context** to check the question with the address hidden. The model can choose to read the page, find media, request one download or take no web action. For a page answer, Ollama can read a short excerpt locally. With ChatGPT or Copilot, review the question first, then choose **Keep local** or **Send once** for the excerpt.
+With a model selected, ask “What is example.org about?” Open **Timeline context** to check the question with the address hidden. The model can choose to read the page, find media, request one download or take no web action. For a page answer, Ollama can read a short excerpt locally. With a remote provider, review the question first, then choose **Keep local** or **Send once** for the excerpt.
 
 Try “Storyboard a video about example.org” for a text plan. To see the result before changing the timeline, start your request with `Compose:`. A direct request such as “Create a short video about example.org” can append clips automatically. Check the placement shown in the composer before sending.
 
@@ -91,9 +91,11 @@ In the message field, press **Enter** to send. **Escape** or **Stop request** ke
 
 For an optional subscription, see [ChatGPT and GitHub Copilot in Blood](docs/desktop.md#use-a-subscription-in-blood). Pick **OpenAI** or **GitHub Copilot** in Models. Review what the provider receives before confirming a model. Check **Timeline context** before sending. Sign out from the same tab to remove that account’s local sign-in. Clawcut keeps the selected model unavailable until you reconnect or choose another model.
 
-For a remote question, choose the plan button below your draft to open **Sharing & send options**. Turn off **Send without asking** to review each send across projects and providers on this device. **Send once** submits the question. **Cancel** keeps the draft and sharing choice. Proposed edits still need your approval.
+For [OpenAI API billing](docs/desktop.md#use-the-openai-api-in-blood), choose **OpenAI API · gpt-4.1-mini** beside the send arrow. You’ll need `OPENAI_API_KEY` in the environment that launches Clawcut. API usage is billed separately from ChatGPT. Each has its own transcript access setting.
 
-**Share Media names** starts off. Choose **This request only** or **Always for this project** to preview the names a provider can request. The project choice includes future additions and applies to both plans on this device. Choose **Off** to revoke it. A copy of the project starts with names off.
+For a remote question, choose the provider button below your draft to open **Sharing & send options**. Turn off **Send without asking** to review each send across projects and providers on this device. **Send once** submits the question. **Cancel** keeps the draft and sharing choice. Proposed edits still need your approval.
+
+**Share Media names** starts off. Choose **This request only** or **Always for this project** to preview the names a provider can request. The project choice includes future additions and applies to all remote providers on this device. Choose **Off** to revoke it. A copy of the project starts with names off.
 
 To reuse a workflow, discuss it with the Agent, then ask `Could you turn our intro workflow into a reusable skill?` Review the name, description and steps in chat. **Dismiss** discards the offer. **Save skill** installs the reviewed [Markdown instructions](docs/desktop.md#draft-a-project-skill) in this project. Type `/name` with a new request to use them. Saving leaves the timeline unchanged.
 

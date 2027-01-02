@@ -15,6 +15,7 @@ const args = process.argv.slice(6);
 const record = (event) => fs.appendFileSync(path.join(dir, "calls"), `${event} `);
 assert.equal(process.env.CLAWCUT_PROJECT, undefined);
 assert.equal(process.env.CLAWCUT_AGENT_MODEL, undefined);
+assert.equal(process.env.OPENAI_API_KEY, undefined);
 record(args[1]);
 switch (args[1]) {
   case "create":

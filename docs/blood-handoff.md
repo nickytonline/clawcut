@@ -26,6 +26,12 @@ At 1050 × 700, Electron `dfd94e2` on macOS arm64 and Blood on Linux arm64 (Xvfb
 
 For the shortest Agent panel, dock it above the timeline and maximize timeline height. Check the discussion and the message area separately with the wheel and keyboard. With **Send without asking** off, attach an asset and include media names for one request. Verify the destination, Tab from **Cancel** to **Send once**, then press Escape. The draft, attachment and sharing choice should survive. The Linux check used a simulated subscription catalog with a 128-character model name and no external network.
 
+### OpenAI API and ChatGPT
+
+Electron `dfd94e2` on macOS arm64 exposed **OpenAI API · gpt-4.1-mini** in the composer with no connected account. Selecting it saved `@openai`, displayed **OpenAI (API billing)** and opened the OpenAI tab on **Manage models**. Blood on Linux arm64 (Xvfb) matched those interactions. Check the [API choice and disclosure](../blood/studio/src/openai_test.blood), separate transcript permission, missing key, cancellation and return to Ollama with the same draft.
+
+The Linux transport check used a simulated Gateway and an isolated HTTPS server with curl 8.14.1. It covered a second turn, a changed device choice, a redirect, a stalled request and retry. No paid request ran. Live API billing, signed-in subscriptions, Windows transport and macOS transport still need verification. The native composer currently lists the active catalog and the fixed API choice. Compare simultaneous access to all connected catalogs with Electron.
+
 ### Earlier checkpoints through #137
 
 The base `feat/blood-port` includes `origin/main` through `38ebfc2`, [pause review #131](https://github.com/nickytonline/clawcut/pull/131) and the [SQLite cache #132](https://github.com/nickytonline/clawcut/pull/132). The following PRs build on each other in order. The last row includes all five changes.

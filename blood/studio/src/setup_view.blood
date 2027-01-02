@@ -343,7 +343,7 @@ priv fn setup_dialog(mut v: ui.View<Action>, s: Editor, page: SetupPage) {
 
 priv fn agent_transcripts(mut v: ui.View<Action>, s: Editor, project: bool) {
     label(mut v, s, "Type “Transcript: spoken phrase” in Agent to find the first match. Searches run on this device and use the selected provider’s access. No model request.", 13.0, 1, DIM)
-    for recipient in [Provider.Ollama, Provider.ChatGPT, Provider.Copilot] {
+    for recipient in [Provider.Ollama, Provider.ChatGPT, Provider.OpenAI, Provider.Copilot] {
         let rule = agent_rule(s, recipient)
         let detail = if !project { "Device default" } else if speech_allowed(rule) { "Allowed" } else { "Blocked" }
         label(mut v, s, "${recipient_name(recipient)}   ·   $detail", 14.0, 2)

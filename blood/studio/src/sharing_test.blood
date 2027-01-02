@@ -157,7 +157,7 @@ test "remote sharing labels only the approved tool page and rejects stale or loc
     let catalog = test_catalog([])
     assert resolve_request(raw, .Some(catalog.clone())).is_none()
     assert resolve_request(raw, .Some(catalog.clone()), .Broker).is_none()
-    let .Some(.Plan { p, ctx, names }) = resolve_request(raw, .Some(catalog.clone()), .Subscription) else { assert false; return }
+    let .Some(.Plan { p, ctx, names }) = resolve_request(raw, .Some(catalog.clone()), .Remote) else { assert false; return }
     assert names.is_some() && !std.json.encode(ctx).contains("Overview")
     let call = r#"{"tool":"media__list_media","arguments":{"offset":0}}"#
     for allowed in [true, false] {
@@ -167,7 +167,7 @@ test "remote sharing labels only the approved tool page and rejects stale or loc
     }
     assert planner_decision(ctx, p, r#"{"tool":"media__list_media","arguments":{"names":true}}"#).is_none()
     put(mut q.project.assets[0], "name", string("New name"))
-    assert resolve_request(std.json.encode(q), .Some(catalog.clone()), .Subscription) is .Some(.Reply { raw: error }) && error == SHARING_CHANGED
+    assert resolve_request(std.json.encode(q), .Some(catalog.clone()), .Remote) is .Some(.Reply { raw: error }) && error == SHARING_CHANGED
     assert capture_frame(false, .Sharing) is .Private && capture_frame(private_surface(.Sharing), .Closed) is .Redraw
 }
 

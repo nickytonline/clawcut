@@ -103,7 +103,7 @@ test "still animation validates a single authenticated proposal, with no paths, 
     let .Some(q) = queued_question(s, doc) else { assert false; return }
     let raw = std.json.encode(q)
     assert resolve_request(raw, .Some(test_catalog([])), .Broker).is_none()
-    let .Some(.Plan { ctx, p, .. }) = resolve_request(raw, .Some(test_catalog([])), .Subscription) else { assert false; return }
+    let .Some(.Plan { ctx, p, .. }) = resolve_request(raw, .Some(test_catalog([])), .Remote) else { assert false; return }
     assert std.json.encode(ctx) == std.json.encode(expected)
     assert ctx.animation is .Some(AnimationBrief { source: "logo", .. })
     let body = model_body(ctx, "local")

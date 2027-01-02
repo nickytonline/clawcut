@@ -19,6 +19,7 @@ priv fn recipient_name(recipient: Provider) -> str {
     match recipient {
         .Ollama => "Local Ollama agent",
         .ChatGPT => "ChatGPT plan",
+        .OpenAI => "OpenAI API",
         .Copilot => "GitHub Copilot",
     }
 }
@@ -42,7 +43,7 @@ priv fn search_request(s: Editor, recipient: Provider, version: str, question: s
 priv fn broker_search(index: Speech, home: str, root: str, request: AgentSearch) -> str needs { std.sys.Fs } {
     let blocked = r#"{"status":"blocked"}"#
     if home.is_empty() || root.is_empty() || request.op != "agent-locate" || !valid_phrase(request.search) { return blocked }
-    for recipient in [Provider.Ollama, Provider.ChatGPT, Provider.Copilot] {
+    for recipient in [Provider.Ollama, Provider.ChatGPT, Provider.OpenAI, Provider.Copilot] {
         if request.recipient != recipient_name(recipient) { continue }
         if !speech_allowed(read_agent_rule(home, root, recipient)) { return blocked }
         if !speech_current(index, request.revision) { return r#"{"status":"stale"}"# }

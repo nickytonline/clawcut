@@ -146,7 +146,7 @@ priv fn host_env() -> Vec<str> needs { std.sys.Env } {
     for (key, value) in std.sys.Env.vars() {
         match std.text.lower(key) {
             "clawcut_session" | "clawcut_project" | "clawcut_studio_home" | "clawcut_agent_model" |
-            "clawcut_direct" | "clawcut_agent_host" | "clawcut_services" => continue,
+            "clawcut_direct" | "clawcut_agent_host" | "clawcut_services" | "openai_api_key" => continue,
             _ => env.push("$key=$value"),
         }
     }
@@ -160,6 +160,9 @@ priv fn agent_host(rt: Runtime, root: str, model: str) -> AgentRuntime
     cleanup_tree(dir)
     if !private_dir(dir) { return .Unavailable }
     let env = host_env()
+    if model == API_CHOICE && approved_provider(root, rt.home, model) && api_key() is .Some(key) {
+        env.push("OPENAI_API_KEY=$key")
+    }
     env.push("CLAWCUT_SESSION=$dir")
     env.push("CLAWCUT_PROJECT=$root")
     env.push("CLAWCUT_STUDIO_HOME=${rt.home}")

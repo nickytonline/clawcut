@@ -678,7 +678,13 @@ priv fn agent_tick(mut s: Editor, rt: Runtime, root: str, doc: Document, move ho
             child.abort()
             host = .Unavailable
             let remote = provider_for(model) != .Ollama
-            let reason = if model == s.model && (exit is .Some(.Code { code: 3 }) || remote && exit is .Some(.Code { code: 7 })) {
+            let reason = if model == s.model && model == API_CHOICE && exit is .Some(.Code { code: 8 }) {
+                "Set OPENAI_API_KEY in the environment and restart Clawcut to use the OpenAI API."
+            } else if model == s.model && model == API_CHOICE && exit is .Some(.Code { code: 3 }) {
+                "The saved provider changed. Select the OpenAI API again before sending."
+            } else if model == s.model && model == API_CHOICE && exit is .Some(.Code { code: 7 }) {
+                "Could not verify the OpenAI API reply. Check your API key, connection and system curl installation, then try again."
+            } else if model == s.model && (exit is .Some(.Code { code: 3 }) || remote && exit is .Some(.Code { code: 7 })) {
                 if !(s.models is .Checking { .. } | .Saving { .. }) { refresh_models(mut s) }
                 if remote { "Could not verify a reply from ${provider_name(provider_for(model))}. Check your connection and refresh Models." }
                 else { "Local Ollama model unavailable. Refresh Models to retry." }

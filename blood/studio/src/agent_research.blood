@@ -2,7 +2,7 @@ namespace studio
 
 // One chat turn can own several sequential Gateway requests. Each gets a
 // fresh job ID. Choice -> no action or Web (the existing permission flow).
-// A successful read -> Share for subscriptions, or Answer for Ollama.
+// A successful read -> Share for remote providers, or Answer for Ollama.
 // Share -> local results or Answer. Only an explicit video request can go
 // from a checked text answer to Scenes. No step inherits editor tools.
 @derive(std.Json, Eq)

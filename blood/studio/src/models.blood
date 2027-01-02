@@ -24,6 +24,8 @@ pub enum ModelAction {
 }
 
 priv fn model_ready(s: Editor) -> bool {
+    // The fixed API choice is independent of both local discovery and OAuth.
+    if s.model == API_CHOICE { return !(s.models is .Saving { .. } | .Consent { .. }) }
     if linking(link_state(s, s.provider_tab)) || s.model.is_empty() || provider_for(s.model) != s.provider_tab { return false }
     match s.models {
         .Ready { names } | .SaveFailed { names } => names.contains(s.model),
@@ -37,6 +39,7 @@ priv fn model_action(mut s: Editor, event: ModelAction) {
     if !picker && !(s.popup is .Settings { page: .Agent { tab: .Models } }) { return }
     if s.models is .Saving { .. } || link_state(s, s.provider_tab) == .Removing { return }
     if event is .Browse { plan } {
+        if plan == .OpenAI { return }
         if s.provider_tab != plan {
             let current = link_state(s, s.provider_tab)
             if current is .ConfirmRemoval | .Confirm { set_link(mut s, s.provider_tab, .Idle) }
@@ -44,6 +47,18 @@ priv fn model_action(mut s: Editor, event: ModelAction) {
             if linking(link_state(s, plan)) { s.models = pending_catalog(link_state(s, plan)) }
             else { refresh_models(mut s) }
         }
+        return
+    }
+    // Selecting the named API option in the composer is the opt-in. No
+    // catalog response, setup event or login can select it on the user's behalf.
+    if picker && event is .Choose { name } && name == API_CHOICE {
+        if !(s.chat is .Idle) || linking(link_state(s, s.provider_tab)) || s.models is .Consent { .. } { return }
+        // Re-selecting also restores a choice changed in a different window.
+        let options = match s.models {
+            .Ready { names } | .SaveFailed { names } => names.clone(),
+            _ => Vec.new<str>(),
+        }
+        s.models = .Saving { names: move options, name: API_CHOICE }
         return
     }
     if event is .Link { event: link } { link_action(mut s, link); return }
@@ -73,8 +88,19 @@ priv fn model_action(mut s: Editor, event: ModelAction) {
     }
 }
 
+// Keep local alternatives available in the composer. Manage models opens
+// the OpenAI tab, where ChatGPT account management remains independent.
+priv fn composer_catalog(choice: str) -> Provider {
+    if choice == API_CHOICE { .Ollama } else { provider_for(choice) }
+}
+
+priv fn open_models(mut s: Editor) {
+    if s.model == API_CHOICE && s.provider_tab != .ChatGPT { model_action(mut s, .Browse { plan: .ChatGPT }) }
+    else { model_action(mut s, .Refresh) }
+}
+
 priv fn leave_models(mut s: Editor) {
-    let current = provider_for(s.model)
+    let current = composer_catalog(s.model)
     if current != s.provider_tab {
         s.provider_tab = current
         refresh_models(mut s)
@@ -97,8 +123,8 @@ priv fn restore_model(mut s: Editor, home: str, override_name: str) needs { std.
             if !local_model(old) { return }
             move old
         }
-    if !valid_choice(name) { return }
-    s.provider_tab = provider_for(name)
+    if !valid_choice(name) || (provider_for(name) != .Ollama && !approved_provider(s.setup.root, home, name)) { return }
+    s.provider_tab = composer_catalog(name)
     s.model = move name
     s.panel = .Chat
     refresh_models(mut s)
@@ -169,13 +195,13 @@ priv fn model_tick(mut s: Editor, rt: Runtime, move probe: ModelProbe, now: u64)
     let .Checking { id } = s.models else { return .Idle }
     let cmd = std.sys.command(rt.executable)
     cmd.cwd = rt.base.clone()
+    let env = host_env()
     if s.provider_tab == .Ollama { std.sys.arg(mut cmd, "--ollama-models") }
     else {
-        let env = host_env()
         env.push("CLAWCUT_PROJECT=${s.setup.root}")
-        cmd.env = .Some(move env)
         add_args(mut cmd, ["--subscription-models", subscription_key(s.provider_tab)])
     }
+    cmd.env = .Some(move env)
     let child = std.sys.spawn_io(cmd, std.sys.SpawnOptions { stdin: .Pipe, stdout: .Capture, stderr: .Null,
         own_group: true, reset_sigpipe: true }) catch {
         std.sys.IoError { .. } => { finish_models(mut s, id, ""); return .Idle }
@@ -184,6 +210,7 @@ priv fn model_tick(mut s: Editor, rt: Runtime, move probe: ModelProbe, now: u64)
 }
 
 priv fn model_label(s: Editor) -> str {
+    if s.model == API_CHOICE { return model_destination(s.model) }
     if provider_for(s.model) != s.provider_tab || s.models is .Consent { .. } || linking(link_state(s, s.provider_tab)) {
         if s.model.is_empty() { return "Choose a model" }
         return "Current model · ${model_destination(s.model)}"

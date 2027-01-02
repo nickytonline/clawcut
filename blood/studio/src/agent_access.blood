@@ -3,6 +3,7 @@ namespace studio
 pub struct AgentSpeechAccess {
     local: TranscriptAccess = TranscriptAccess { device: true }
     chatgpt: TranscriptAccess = TranscriptAccess {}
+    openai: TranscriptAccess = TranscriptAccess {}
     copilot: TranscriptAccess = TranscriptAccess {}
 }
 
@@ -11,13 +12,16 @@ priv fn speech_allowed(rule: TranscriptAccess) -> bool {
 }
 
 priv fn agent_rule(s: Editor, recipient: Provider) -> TranscriptAccess {
-    match recipient { .Ollama => s.agent_access.local, .ChatGPT => s.agent_access.chatgpt, .Copilot => s.agent_access.copilot }
+    match recipient {
+        .Ollama => s.agent_access.local, .ChatGPT => s.agent_access.chatgpt,
+        .OpenAI => s.agent_access.openai, .Copilot => s.agent_access.copilot,
+    }
 }
 
 priv fn agent_allowed(s: Editor, recipient: Provider) -> bool { speech_allowed(agent_rule(s, recipient)) }
 
 priv fn agent_speech_file(home: str, recipient: Provider, root: str) -> str {
-    let key = if recipient == .Ollama { "local" } else { subscription_key(recipient) }
+    let key = match recipient { .Ollama => "local", .OpenAI => "openai", _ => subscription_key(recipient) }
     let suffix = if root.is_empty() { "" } else { "-${std.enc.hex_32(std.crypto.sha256(root))}" }
     std.path.join(home, "agent-speech-$key$suffix")
 }
@@ -48,7 +52,10 @@ priv fn save_agent_rule(mut s: Editor, home: str, recipient: Provider, change: P
         _ => return false,
     }
     if saved || !speech_allowed(rule) {
-        match recipient { .Ollama => s.agent_access.local = rule, .ChatGPT => s.agent_access.chatgpt = rule, .Copilot => s.agent_access.copilot = rule }
+        match recipient {
+            .Ollama => s.agent_access.local = rule, .ChatGPT => s.agent_access.chatgpt = rule,
+            .OpenAI => s.agent_access.openai = rule, .Copilot => s.agent_access.copilot = rule,
+        }
         let n = s.dialogue.turns.len()
         if !speech_allowed(rule) && n > 0 && s.dialogue.turns[n-1].source is .Transcript { recipient: target, .. } && recipient == target {
             cancel(mut s)

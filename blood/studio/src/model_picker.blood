@@ -5,9 +5,9 @@ priv fn model_trigger(dock: Dock) -> ui.Id {
 }
 
 // Closed -> ModelPicker -> Closed for cancel/current choice, Saving for
-// local choices, or the Models tab for management, consent and failures.
-// Only show the active provider's validated list. Opening this menu never
-// starts an account link or probes a different provider.
+// local or fixed API choices, or Models for management, consent and failures.
+// The fixed API option follows the validated catalog. Give it a stable
+// identity even if a pending catalog completes while the menu is open.
 priv fn model_focus(mut cmds: ui.Cmds<Action>, s: Editor, index: Option<u64>) {
     let row = 0u64
     let count = 0u64
@@ -15,9 +15,12 @@ priv fn model_focus(mut cmds: ui.Cmds<Action>, s: Editor, index: Option<u64>) {
         count = names.len()
         for i in 0..count { if names[i] == s.model { row = i } }
     }
-    row = std.num.min(index ?? row, count)
+    if s.model == API_CHOICE { row = count }
+    else if count == 0 { row = count+1 }
+    row = std.num.min(index ?? row, count+1)
     let paper = ui.Id.root().child("workspace").child("models").child("anchor").child("paper")
-    cmds.focus(paper.child("list").child(if row == count { "manage" } else { "row-$row" }).child("hit"))
+    let key = if row == count+1 { "manage" } else if row == count { "api" } else { "row-$row" }
+    cmds.focus(paper.child("list").child(key).child("hit"))
 }
 
 priv fn highlight_model(index: u64) -> Action {
@@ -27,10 +30,11 @@ priv fn highlight_model(index: u64) -> Action {
 priv fn model_option(mut v: ui.View<Action>, s: Editor, name: str, i: u64, count: u64) {
     let manage = i == count
     let selected = !manage && s.model == name
-    let title = if manage { "Manage models…" } else { "${provider_name(s.provider_tab)} · ${id_for(name)}" }
+    let title = if manage { "Manage models…" } else { "${provider_name(provider_for(name))} · ${id_for(name)}" }
     let action = if manage { Action.Setup { event: .Agent } }
         else { Action.Setup { event: .Models { event: .Choose { name: name.clone() } } } }
-    v.stack(if manage { "manage" } else { "row-$i" }, ui.Box { h: fixed(31.0), style: paint(mut v, s, if selected { SELECTED } else { WHITE }, 4.0) }) { mut v =>
+    let key = if manage { "manage" } else if name == API_CHOICE { "api" } else { "row-$i" }
+    v.stack(key, ui.Box { h: fixed(31.0), style: paint(mut v, s, if selected { SELECTED } else { WHITE }, 4.0) }) { mut v =>
         v.row("face", ui.Box { h: .Fill, align: .Center, gap: 6.0, pad: ui.Insets.xy(7.0, 0.0) }) { mut v =>
             if selected || manage { icon(mut v, s, if manage { "Settings" } else { "Check" }, 14.0) }
             else { v.rect("indent", ui.Box { w: fixed(14.0) }) }
@@ -57,10 +61,10 @@ priv fn model_picker(mut v: ui.View<Action>, s: Editor) {
         _ => 0u64,
     }
     let notice = if s.models is .Checking { .. } { "Checking models…" }
-        else if count == 0 { "No models available" }
+        else if count == 0 { "No ${provider_name(s.provider_tab)} models available" }
         else if !s.model.is_empty() && !model_ready(s) && !(s.models is .Saving { .. }) { "Current model unavailable" }
         else { "" }
-    let rows = count+if notice.is_empty() { 1 } else { 2 }
+    let rows = count+if notice.is_empty() { 2 } else { 3 }
     let height = std.num.min(bottom-6.0, 8.0+std.num.min(rows, 9u64).to_f32()*31.0)
     v.stack("models", ui.Box { h: .Fill, style: v.style(ui.Style { overlay: true }) }) { mut v =>
         v.key(.Escape, ui.Mods {}, .Dismiss)
@@ -80,9 +84,10 @@ priv fn model_picker(mut v: ui.View<Action>, s: Editor) {
                         }
                     }
                     if s.models is .Ready { names } | .SaveFailed { names } | .Saving { names, .. } {
-                        for i in 0..count { model_option(mut v, s, names[i], i, count) }
+                        for i in 0..count { model_option(mut v, s, names[i], i, count+1) }
                     }
-                    model_option(mut v, s, "", count, count)
+                    model_option(mut v, s, API_CHOICE, count, count+1)
+                    model_option(mut v, s, "", count+1, count+1)
                 }
             }
             v.on_input(|move _e| .Take)

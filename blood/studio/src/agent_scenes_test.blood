@@ -140,12 +140,12 @@ test "generated scenes disclose the exact brief and canvas before sending and om
     assert q.names.is_none() && q.memory.is_none() && q.composition.is_some()
     let raw = std.json.encode(q)
     assert resolve_request(raw, .Some(test_catalog([])), .Broker).is_none()
-    let .Some(.Plan { ctx, .. }) = resolve_request(raw, .Some(test_catalog([])), .Subscription) else { assert false; return }
+    let .Some(.Plan { ctx, .. }) = resolve_request(raw, .Some(test_catalog([])), .Remote) else { assert false; return }
     assert provider_context(ctx) == provider_context(expected)
     assert shape(json(provider_context(ctx)), ["question","composition","fps","portrait"], [])
     assert !model_body(ctx,"local").contains("Private") && !model_body(ctx,"local").contains("opening")
     q.referenceId = .Some("art")
-    assert resolve_request(std.json.encode(q), .Some(test_catalog([])), .Subscription).is_none()
+    assert resolve_request(std.json.encode(q), .Some(test_catalog([])), .Remote).is_none()
 }
 
 test "generated scenes never build a failed plan and cannot append beyond the clip limit" {

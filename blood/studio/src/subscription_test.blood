@@ -2,7 +2,8 @@ namespace studio
 
 test "subscription identities and catalogs cannot select local, API or cross-provider routes" {
     assert valid_choice("@chatgpt/gpt-5.6") && valid_choice("@copilot/claude-3.5")
-    for bad in ["@openai", "@chatgpt/", "@copilot/", "@chatgpt/claude", "@copilot/-model",
+    assert !subscription_model(.OpenAI, API_MODEL) && subscription_list(.OpenAI, "[]").is_none()
+    for bad in ["@openai/", "@openai/gpt-4.1-mini", "@chatgpt/", "@copilot/", "@chatgpt/claude", "@copilot/-model",
         "@copilot/gpt/cloud", "@copilot/embedding-1", "@copilot/a\nb", "@chatgpt/gpt-x\n", "@other/gpt-5"] {
         assert !valid_choice(bad)
     }

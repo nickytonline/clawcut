@@ -1,14 +1,16 @@
 namespace studio
 
 priv fn sharing_button(mut v: ui.View<Action>, s: Editor, included: bool, scenes: bool, web: bool) {
-    let provider = if provider_for(s.model) == .ChatGPT { "ChatGPT" } else { "Copilot" }
+    let provider = match provider_for(s.model) {
+        .ChatGPT => "ChatGPT", .OpenAI => "OpenAI API", .Copilot => "Copilot", .Ollama => return,
+    }
     let summary = match s.sharing {
         .Failed { .. } => "Check sharing settings",
         .Ready { .. } => if web { "Web question" } else if scenes { "Brief & canvas" }
             else if draft_route(s) is .DraftSkill { "Skill draft" } else { "Message & timeline" },
         _ => "Checking sharing…",
     }
-    let caption = "$provider (plan) · $summary"
+    let caption = if s.model == API_CHOICE { "OpenAI (API billing) · $summary" } else { "$provider (plan) · $summary" }
     let width = geometry(s, v.width(), v.height()).agent.size-46.0
     let visible = if v.measure_text(caption, face(12.0, 1))+25.0 > width { "$provider · $summary" } else { caption.clone() }
     let notice = if included { " · Media names included" } else { "" }
@@ -37,6 +39,9 @@ priv fn sharing_dialog(mut v: ui.View<Action>, s: Editor) {
             let dim = v.style(ui.Style { font: face(12.0, 0), color: ink(s, DIM) })
             v.scroll("content", ui.Box { h: .Fill, gap: 10.0 }) { mut v =>
                 v.text_box("provider", model_destination(s.model), .Fill, .Hug, v.style(ui.Style { font: face(14.0, 2), color: ink(s, TEXT) }))
+                if s.model == API_CHOICE {
+                    v.text_box("billing", "OpenAI bills API usage separately from ChatGPT. Clawcut uses OPENAI_API_KEY from the environment.", .Fill, .Hug, dim)
+                }
                 let route = draft_route(s)
                 let scenes = scene_request(s, route)
                 if web_choice(s, route) && route is .Web { request } {

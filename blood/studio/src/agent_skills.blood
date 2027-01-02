@@ -91,7 +91,7 @@ priv enum ResolvedRequest {
 }
 
 @derive(Copy, Eq)
-priv enum RequestTarget { Broker, Ollama, Subscription }
+priv enum RequestTarget { Broker, Ollama, Remote }
 
 priv fn resolve_request(raw: str, fresh: Option<SkillCatalog>, target: RequestTarget = .Ollama) -> Option<ResolvedRequest> {
     let input = json(raw)
@@ -102,7 +102,7 @@ priv fn resolve_request(raw: str, fresh: Option<SkillCatalog>, target: RequestTa
     let optional: Vec<str> = match target {
         .Broker => ["selected", "priorTrim", "referenceId"],
         .Ollama => ["selected", "referenceId", "memory", "inspection", "animation", "composition"],
-        .Subscription => ["selected", "names", "referenceId", "memory", "inspection", "animation", "composition"],
+        .Remote => ["selected", "names", "referenceId", "memory", "inspection", "animation", "composition"],
     }
     if !unique_keys(input) || !shape(input, ["revision","question","batch","frame","project","skillStamp"], optional) { return .None }
     let q = std.json.decode<Question>(raw) ?? return .None
@@ -121,7 +121,7 @@ priv fn resolve_request(raw: str, fresh: Option<SkillCatalog>, target: RequestTa
         hidden.push(i)
     }
     if q.names is .Some(grant) {
-        if target != .Subscription || grant.names.is_empty() || grant.names != media_names(p.assets) ||
+        if target != .Remote || grant.names.is_empty() || grant.names != media_names(p.assets) ||
             !shape(prop(input, "names"), ["key","remembered","names"], []) {
             return .Some(.Reply { raw: SHARING_CHANGED })
         }

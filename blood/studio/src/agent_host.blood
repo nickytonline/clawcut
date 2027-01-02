@@ -20,7 +20,7 @@ priv fn transition(phase: HostPhase, event: HostEvent) -> HostPhase {
 
 priv fn run_planner(mut g: Gateway, raw: str, model: str, catalog: Option<SkillCatalog>, end: u64) -> Option<str>
     needs { std.sys.Fs, std.sys.Env, std.sys.Net, std.sys.Random, std.sys.Process, std.sys.Clock, std.os.Libc, PipeInput } {
-    let request = resolve_request(raw, catalog, if provider_for(model) == .Ollama { .Ollama } else { .Subscription }) ?? return .None
+    let request = resolve_request(raw, catalog, if provider_for(model) == .Ollama { .Ollama } else { .Remote }) ?? return .None
     let plan = match move request {
         .Reply { raw: reply } => return .Some(move reply),
         .Plan { p, ctx, names } => Planning { p: move p, ctx: move ctx, model: model.clone(), names: move names },
@@ -118,7 +118,8 @@ priv fn agent_worker() -> u8
     if provider_for(model) == .Ollama {
         let tags = ollama("", std.sys.Clock.now()+3_000_000_000) ?? return 3
         if !installed_model(model, tags) { return 3 }
-    } else if !approved_subscription(root, home, model) { return 3 }
+    } else if !approved_provider(root, home, model) { return 3 }
+    if model == API_CHOICE && api_key().is_none() { return 8 }
     let os = resolve_shell(root) ?? return 4
     let runtime = std.json.decode<WebRuntime>(resource("web.json", 65536) ?? return 4) ?? return 4
     let policy = native_path(dir, "agent-policy.yaml")
@@ -140,6 +141,7 @@ priv fn agent_worker() -> u8
     let g = Gateway { root: root.clone(), home: home.clone(), child: move child, keys: move keys, buffer: std.bytes.Bytes.new() }
     let ok = gateway_loop(mut g, dir, root, home, model, end, name)
     g.child.abort()
+    if !ok && model == API_CHOICE && !approved_provider(root, home, model) { return 3 }
     if ok { 0 } else { 7 }
 }
 

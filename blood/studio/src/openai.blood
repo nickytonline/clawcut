@@ -1,0 +1,77 @@
+namespace studio
+
+// This host-only route is available solely to the authenticated Gateway.
+// Neither the guest nor the project supplies a URL, header or model name.
+priv const API_ENDPOINT: str = "https://api.openai.com/v1/chat/completions"
+
+priv fn valid_api_key(key: str) -> bool {
+    if key.is_empty() || key.len() > 1024 { return false }
+    for c in key.chars() {
+        if !(c >= 97 && c <= 122 || c >= 65 && c <= 90 || c >= 48 && c <= 57 ||
+            c == 45 || c == 46 || c == 95) { return false }
+    }
+    true
+}
+
+priv fn api_key() -> Option<str> needs { std.sys.Env } {
+    let key = std.sys.Env.var_non_empty("OPENAI_API_KEY") ?? return .None
+    if valid_api_key(key) { .Some(move key) } else { .None }
+}
+
+// Use only the system HTTPS client, without user configuration, proxy
+// settings or redirects. The header and JSON travel over a private pipe.
+priv fn api_command(root: str) -> Option<std.sys.Command> needs { std.sys.Fs, std.sys.Env } {
+    let env = Vec.new<str>()
+    let path = if std.os.target() == .Windows {
+        let system = std.sys.Env.var_non_empty("SystemRoot") ?? return .None
+        if !absolute(system) { return .None }
+        env.push("SystemRoot=$system")
+        native_path(native_path(system, "System32"), "curl.exe")
+    } else { "/usr/bin/curl" }
+    let exe = std.sys.Fs.resolve(path) ?? return .None
+    if !regular(exe) || !outside_project(root, exe) { return .None }
+    let cmd = std.sys.command(exe)
+    cmd.cwd = std.path.parent_in(std.path.host_flavor(), exe) ?? return .None
+    cmd.env = .Some(move env)
+    add_args(mut cmd, ["--disable", "--silent", "--fail", "--proto", "=https", "--max-redirs", "0",
+        "--connect-timeout", "15", "--max-time", "90", "--header", "Content-Type: application/json",
+        "--write-out", "\n%{http_code}", "--url", API_ENDPOINT, "--config", "-"])
+    .Some(move cmd)
+}
+
+priv fn api_input(key: str, ctx: AgentContext) -> Option<str> {
+    if !valid_api_key(key) { return .None }
+    // The body is one quoted config value. JSON encoding escapes embedded
+    // quotes, backslashes and newlines, including those in pasted prompts.
+    let body = std.json.encode(model_body(ctx, API_MODEL, false))
+    if body.len() > 1048576 || body.contains("\n") || body.contains("\r") { return .None }
+    .Some("header = \"Authorization: Bearer $key\"\ndata-binary = $body\n")
+}
+
+priv fn api_answer(raw: str) -> Option<str> {
+    if !raw.ends_with("\n200") { return .None }
+    let data = json(raw[0..raw.len()-4].clone())
+    if !unique_keys(data) || !prop(data, "error").is_null() { return .None }
+    let .List { items } = prop(data, "choices") else { return .None }
+    if items.len() != 1 || value(items[0], "finish_reason") != "stop" { return .None }
+    let message = prop(items[0], "message")
+    if value(message, "role") != "assistant" || !prop(message, "tool_calls").is_null() ||
+        !prop(message, "function_call").is_null() || !prop(message, "refusal").is_null() { return .None }
+    let text = value(message, "content")
+    if text.trim().is_empty() || text.len() > 1048576 { return .None }
+    .Some(move text)
+}
+
+priv fn api_infer(root: str, ctx: AgentContext, end: u64) -> Option<str>
+    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.os.Libc, PipeInput } {
+    let cmd = api_command(root) ?? return .None
+    let key = api_key() ?? return .None
+    let input = api_input(key, ctx) ?? return .None
+    let now = std.sys.Clock.now()
+    if now >= end { return .None }
+    let ms = std.num.min(90000, (end-now)/1_000_000)
+    let raw = bounded_command(cmd, 4194304, ms, input) ?? return .None
+    let answer = api_answer(raw) ?? return .None
+    if answer.contains(key) { return .None }
+    .Some(move answer)
+}

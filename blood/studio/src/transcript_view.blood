@@ -78,6 +78,7 @@ priv fn transcript_access_rows(mut v: ui.View<Action>, s: Editor) {
         transcript_rule(mut v, s, .Some(.Ollama))
         transcript_rule(mut v, s, .None)
         transcript_rule(mut v, s, .Some(.ChatGPT))
+        transcript_rule(mut v, s, .Some(.OpenAI))
         transcript_rule(mut v, s, .Some(.Copilot))
         label(mut v, s, "Access includes unused takes. Remote providers receive requested text and timings. MCP clients can forward text.", 12.0, 0, DIM)
         if s.setup.effect is .SaveFailed { change } {

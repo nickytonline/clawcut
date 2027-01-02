@@ -248,7 +248,7 @@ Start with an empty field for **Find pauses** or **Review cuts**. Review cuts op
 
 For [public web requests](../blood/studio/src/agent_web.blood), enter `Read https://example.org`, `discover_web_assets example.org`, `Import https://example.org/banner.png` or `Search the web for product demos`. These commands bypass the model. Search sends the query to DuckDuckGo. With a bare address or no available model, choose **Read**, **Find media** or **Import** locally.
 
-For a question like “What is example.org about?”, the [selected model](../blood/studio/src/agent_research.blood) sees “What is [URL] about?” and can choose one action or none. A direct media address appears as `[media URL]`. The editor supplies the address to OpenShell. A page answer uses the masked question, final host, title and up to 4,000 UTF-16 units of untrusted page text. Ollama processes this locally. ChatGPT and Copilot require separate confirmation for the masked question and the excerpt, even with **Send without asking** on. **Keep local** retains the results without sending the excerpt.
+For a question like “What is example.org about?”, the [selected model](../blood/studio/src/agent_research.blood) sees “What is [URL] about?” and can choose one action or none. A direct media address appears as `[media URL]`. The editor supplies the address to OpenShell. A page answer uses the masked question, final host, title and up to 4,000 UTF-16 units of untrusted page text. Ollama processes this locally. All remote providers require separate confirmation for the masked question and the excerpt, even with **Send without asking** on. **Keep local** retains the results without sending the excerpt.
 
 A storyboard request ends with a text reply. Send “Build it” next with the same model to preview that storyboard. A direct video request can continue to production in the same turn. For a remote model, **Create video** authorizes sharing the excerpt once and sending the resulting brief, masked question and canvas settings to that model. Only your request determines placement. The generated program runs offline. Web turns stay out of general chat context.
 
@@ -312,7 +312,7 @@ Check **Timeline context** after switching providers. Discussion can include tex
 
 #### Draft a project skill
 
-In a chat with a selected model, describe an editing workflow or apply an animation. Ask `Save that as a stinger skill.` Check **Timeline context** to see what the model will receive. This request includes your question, available discussion excerpts, edit summaries and settings from the last applicable animation. It omits the project snapshot, media list and render code. Text you typed can still include private details. For ChatGPT and Copilot, check the recipient and text before confirming, even if you normally send directly.
+In a chat with a selected model, describe an editing workflow or apply an animation. Ask `Save that as a stinger skill.` Check **Timeline context** to see what the model will receive. This request includes your question, available discussion excerpts, edit summaries and settings from the last applicable animation. It omits the project snapshot, media list and render code. Text you typed can still include private details. For a remote provider, check the recipient and text before confirming, even if you normally send directly.
 
 Review the proposed name, description and steps in the same chat. Choose **Dismiss** or **Save skill**. Only saving writes `skills/<name>/SKILL.md` and approves it on this computer. Existing skills cannot be overwritten. If the list changes, check **Agent Settings → Skills** before retrying. Unsaved drafts last only in this project window.
 
@@ -342,6 +342,14 @@ The [project broker](../blood/studio/src/sharing.blood) stores the send preferen
 **Setup without a Terminal button.** Run `mise exec -- npm run setup:chatgpt` or `mise exec -- npm run setup:copilot` in this checkout, then refresh. The development DMG does not include the provider CLI or its setup scripts. To try a configured subscription from that build, launch the installed executable from the checkout with Node on PATH and `CLAWCUT_OPENCLAW_PROVIDER_CLI` set to the absolute path of `.clawcut/runtime/npm-2026.12.14/node_modules/openclaw/openclaw.mjs`. Only this optional provider CLI needs host Node.
 
 The [Blood adapter](../blood/studio/src/subscriptions.blood) verifies the selected profile, inventory and device choice. It sends the projected text to the CLI on standard input only after authenticated Gateway discovery. It accepts a single stateless response for the selected provider and model. Credentials stay on the host. The editor validates proposed edits and requires review.
+
+### Use the OpenAI API in Blood
+
+1. Save the project and [set up OpenShell](openclaw.md#openshell-setup). Launch Clawcut with `OPENAI_API_KEY` in its environment. Keep the key out of project files, prompts and command arguments. The [native API client](../blood/studio/src/openai.blood) needs the system curl at `/usr/bin/curl` or `%SystemRoot%\System32\curl.exe` and trusted root certificates.
+2. Choose **OpenAI API · gpt-4.1-mini** in the composer. This saves the choice on this device. OpenAI bills API usage separately from ChatGPT. **Manage models** opens the OpenAI tab for ChatGPT subscription management. Choose a different model in the composer to change billing routes.
+3. Check **Timeline context** before sending. The provider receives the question and relevant text, including discussion, edit summaries, timeline, notes and matching skill instructions. The same [sharing options](#use-a-subscription-in-blood) apply across remote providers. Transcript access for **OpenAI API** is independent and starts blocked. A `Transcript:` search runs locally.
+
+The host checks the saved choice before each model request. It passes the authorization header and projected text to curl over a private pipe. Requests use the fixed HTTPS chat completions endpoint with redirects, curl configuration files and environment proxies disabled. If the key is missing, set it and restart Clawcut. If the saved provider changed in another window, select the intended model again. A failed API request keeps the draft and never switches to a subscription or local model automatically.
 
 ### How the native window communicates
 
