@@ -201,7 +201,7 @@ priv fn cancel_movie(temp: str) -> Option<str> needs { std.sys.Fs } {
 }
 
 priv fn export_media(b: Broker, raw: str, settings: std.json.Value, stop: str) -> Option<str>
-    needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Random, std.sys.Clock } {
+    needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Random, std.sys.Clock, std.os.Libc, PipeInput } {
     let cancel = r#"{"status":"cancelled"}"#
     if export_stopped(stop) { return .Some(cancel) }
     let options = std.json.decode<RenderOptions>(settings.encode()) ?? return .None

@@ -726,6 +726,74 @@ test("local clip inspection samples the edited range without leaking text or tou
   assert.equal(await fs.readFile(path.join(project, "project.json"), "utf8"), doc);
 });
 
+test("multi-pass export keeps the exact frame at the join and closes the picture pipe", async (t) => {
+  const source = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), "Blood join ")));
+  t.after(() => fs.rm(source, { recursive: true, force: true }));
+  await fs.mkdir(path.join(source, "media"));
+  const ffmpeg = app ? path.join(app, "Contents/Resources/bin/ffmpeg") : "ffmpeg";
+  const input = path.join(source, "media", "two.mov");
+  const make = spawnSync(
+    ffmpeg,
+    [
+      "-v",
+      "error",
+      "-f",
+      "lavfi",
+      "-i",
+      "color=black:s=1920x1080:r=30",
+      "-vf",
+      "drawbox=color=white:t=fill:enable='eq(n,1)'",
+      "-frames:v",
+      "2",
+      "-c:v",
+      "mpeg4",
+      input,
+    ],
+    { timeout: 10000 },
+  );
+  assert.equal(make.status, 0, make.error?.message ?? make.stderr.toString());
+  // Each pass takes up to 25 pictures. Only the second pass contains white.
+  const asset = { id: "two", name: "Two", kind: "video", frames: 2, audio: false };
+  const clips = Array.from({ length: 26 }, (_, i) => ({
+    id: `c${i}`,
+    asset: asset.id,
+    offset: i === 25 ? 1 : 0,
+    frames: 1,
+    fade: false,
+  }));
+  const cut = { clips, portrait: false, notes: [], markers: [] };
+  const doc = JSON.stringify({
+    version: 1,
+    name: "Join",
+    assets: [{ ...asset, path: "media/two.mov" }],
+    ...cut,
+  });
+  await fs.writeFile(path.join(source, "project.json"), doc);
+  const { project, run } = await settingsBroker(t, 45000, { project: source }, true);
+  const destination = path.join(path.dirname(project), "join.mp4");
+  const result = await run({
+    op: "export",
+    rev: 1,
+    frame: 0,
+    assets: [asset],
+    cut,
+    plan: { fps: 30, duration: 26, clips: [] },
+    options: { resolution: "1080p", fps: 30, formats: [], source: "markers", path: destination },
+  });
+  assert.equal(result.status, "exported");
+  const decoded = spawnSync(
+    ffmpeg,
+    ["-v", "error", "-i", destination, "-vf", "scale=1:1,format=gray", "-f", "rawvideo", "-"],
+    { timeout: 10000 },
+  );
+  assert.equal(decoded.status, 0, decoded.error?.message ?? decoded.stderr.toString());
+  assert.equal(decoded.stdout.length, clips.length);
+  assert.ok(decoded.stdout.subarray(0, 25).every((y) => y < 32));
+  assert.ok(decoded.stdout[25] > 220);
+  assert.deepEqual(await fs.readdir(path.join(project, "exports")), ["v001"]);
+  assert.equal(await fs.readFile(path.join(project, "project.json"), "utf8"), doc);
+});
+
 test("stopping an active encode cleans the stage before acknowledgement and permits retry", async (t) => {
   const { project, session, run } = await settingsBroker(t, 30000, undefined, true);
   const exports = path.join(project, "exports");

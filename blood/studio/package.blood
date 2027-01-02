@@ -3,7 +3,7 @@ Package {
     src: "src"
     entry: "studio.main"
     ffi: Ffi {
-        symbols: ["poll", "GetStdHandle", "PeekNamedPipe", "clawcut_window_identity", "clawcut_system_dark", "clawcut_off_host",
+        symbols: ["poll", "pipe", "fcntl", "GetStdHandle", "PeekNamedPipe", "clawcut_window_identity", "clawcut_system_dark", "clawcut_off_host",
             "clawcut_menu_install", "clawcut_menu_add", "clawcut_menu_attach",
             "clawcut_menu_enable", "clawcut_menu_take", "clawcut_menu_remove"]
         common: Link { c_sources: ["interfaces.c"] }

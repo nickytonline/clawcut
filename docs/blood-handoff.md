@@ -132,6 +132,12 @@ The [Blood scheduler](../blood/studio/src/scheduler.blood) schedules transcripti
 
 Use the [worker tests](../desktop/studio-transcripts.test.mjs), [recording hash tests](../desktop/recording-hashes.test.mjs) and [transcription tests](../desktop/transcription.test.mjs) to check both stores against disposable databases. They cover older caches without `recordings`, concurrent writers, lock timeouts, damage, shutdown, transcript reuse and the 10,000-recording limit. All eight worker tests passed on [Windows and Ubuntu CI](https://github.com/nickytonline/clawcut/actions/runs/52618487901). The [Ubuntu window check](#platform-checks) restores a cached transcript. Live recognition and permission changes still need desktop testing on both platforms.
 
+### Multi-pass export
+
+On macOS and Linux the [encoder](../blood/studio/src/encoder.blood) connects successive FFmpeg picture batches to one FFmpeg encoder with a pipe. The serial worker keeps the writer open between batches. Only the encoder inherits the reader. Windows uses Blood’s managed stdio handles. The [native contract](../tests/studio-contract.mjs) checks the 25th and 26th pictures across the batch boundary with the software encoder.
+
+For performance comparisons, use separate copies of the same project, encoder and FFmpeg build. Time encoding and output inspection separately. Compare decoded frames and audio samples alongside container metadata. Exercise cancellation with a blocked writer and retry in the same project. Confirm that no child process, staging directory or extra export version survives a failed run.
+
 ## What the evidence covers
 
 - On macOS arm64 the native editor opens a real window. UI actions run in process. External clients spawn the same executable in stdio mode and exchange requests with the live window through a private session directory. The native server runs without Electron or a Go relay.

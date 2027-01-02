@@ -68,6 +68,8 @@ priv fn changed_status(mut client: Connection) -> bool needs { std.sys.Fs, std.s
 // Windows poll only handles sockets. On a stdio pipe, a failed peek (e.g.
 // a closed writer) falls through to read_in_max to handle EOF as usual.
 pub extern service PipeInput {
+    @target(os: "linux", os: "macos")
+    fn pipe(mut ends: std.sys.PipePair) -> i32 fails { std.os.Errno } = "pipe";
     @target(os: "windows")
     fn stdin(which: i32) -> u64 = "GetStdHandle";
     @target(os: "windows")

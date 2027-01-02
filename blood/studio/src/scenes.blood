@@ -90,7 +90,7 @@ priv fn render_input(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Process, 
     if ok && (std.sys.Fs.lstat("source.rgb") ?? return 1).len == (size.w*size.h*size.frames*3).to_u64() { 0 } else { 1 }
 }
 
-priv fn scene_job(folder: str) -> u8 needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Stdio, std.sys.Random } {
+priv fn scene_job(folder: str) -> u8 needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Stdio, std.sys.Random, std.os.Libc, PipeInput } {
     let root = std.sys.Fs.resolve(folder) ?? return 2
     let cache = native_path(root, ".clawcut")
     let temp = native_path(cache, "tmp")

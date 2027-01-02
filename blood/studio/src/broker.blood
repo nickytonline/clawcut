@@ -306,7 +306,7 @@ priv fn prepare_project(req: WorkerRequest, name: str) -> Option<Broker>
 }
 
 priv fn broker_task(mut b: Broker, raw: str, job: std.json.Value, stop: str) -> Option<str>
-    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Random, std.sys.Clock } {
+    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Random, std.sys.Clock, std.os.Libc, PipeInput } {
     match value(job, "op") {
         "folder" => choose_project(b.session, job),
         "streams" => probe_streams(b, job),
@@ -338,7 +338,7 @@ priv fn broker_task(mut b: Broker, raw: str, job: std.json.Value, stop: str) -> 
 }
 
 priv fn broker_jobs(mut b: Broker, move sandbox: SandboxProcess) -> SandboxProcess
-    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Random, std.sys.Clock } {
+    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Random, std.sys.Clock, std.os.Libc, PipeInput } {
     let dir = b.session.clone()
     let active = sandbox_io(b, move sandbox)
     let entries = std.sys.Fs.list(dir) ?? return move active
