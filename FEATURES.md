@@ -103,6 +103,8 @@ Open **Review cuts** and choose **Play cut**. Pause and resume at the same frame
 
 The line below the picture shows playback progress. A short mark locates the edit in **Timeline**. In **With footage**, the striped section shows the frames you can restore. In **Removed only**, it spans the entire preview.
 
+If detached **Clip audio** continues past the final picture, you can hear up to two seconds after the edit. Restoring footage leaves that audio in place.
+
 Choose **Play all from start** to review the cuts in order. **Play next automatically** also works from the current cut. Pause to mark or restore a cut during automatic playback. The **With footage** comparison always stops after one example.
 
 **Mark reviewed** and **Mark & next** remember your progress for this project folder on this device. Playing examples leaves the main playhead where it was. Choose **Go to timeline** to select the clip and move to the edit. Open the review again there to return to the same cut. Otherwise the review starts at the first unreviewed cut. Changing a source edge makes that cut unreviewed. Undoing the change brings its mark back.

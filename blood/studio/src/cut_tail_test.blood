@@ -1,0 +1,46 @@
+namespace studio
+
+test "timeline join review includes the detached recording up to the two second context limit" {
+    let .Some(s) = trimmed_example() else { assert false; return }
+    let audio = std.json.decode<clawcut.Source>(r#"{"id":"a","kind":"audio","frames":300,"audio":true}"#)?
+    s.project.assets.push(move audio)
+    let sound = std.json.decode<clawcut.Clip>(r#"{"id":"sound","track":"clipAudio","asset":"a","frames":300,"fade":false}"#)?
+    s.project.cut.clips.push(move sound)
+    act(mut s, .Tool { tool: .Cuts })
+    act(mut s, join_event(s, .Go { index: 1 }))
+    assert preview_frame(s) == 20
+    assert audio_cues(s)[1].frames == 120
+    assert s.audition is .Playing { stop: 140, .. }
+    let tail = boundaries(s)[1]
+    assert tail.at == 80 && tail.timeline_frame == 79
+    assert cut_window(tail, .Original).stop == 140
+    act(mut s, join_event(s, .Preview))
+    assert cut_window(tail, .Proposed).stop == 170
+    assert s.audition is .Playing { stop: 170, .. } && audio_cues(s)[1].frames == 150
+    act(mut s, join_event(s, .Removed))
+    assert s.audition is .Playing { stop: 30, .. } && audio_cues(s).len() == 1
+    act(mut s, join_event(s, .Timeline))
+    assert s.popup is .Closed && s.frame == 79 && s.selection == ["clip"] && s.rev == 1
+}
+
+test "timeline join progress ends at the compiled duration after restoring a short or long gap" {
+    let .Some(s) = trimmed_example() else { assert false; return }
+    let audio = std.json.decode<clawcut.Source>(r#"{"id":"a","kind":"audio","frames":120,"audio":true}"#)?
+    s.project.assets.push(move audio)
+    let sound = std.json.decode<clawcut.Clip>(r#"{"id":"sound","track":"clipAudio","asset":"a","frames":120,"fade":false}"#)?
+    s.project.cut.clips.push(move sound)
+    for frames in [90i64, 110, 120] {
+        s.project.cut.clips[1].frames = frames
+        act(mut s, .Tool { tool: .Cuts })
+        act(mut s, join_event(s, .Go { index: 1 }))
+        let b = boundaries(s)[1]
+        assert cut_window(b, .Original).stop == frames
+        act(mut s, join_event(s, .Preview))
+        let length = clawcut.plan(preview_cut(s).clips, s.project.assets).duration
+        assert length == std.num.max(110, frames) && cut_window(b, .Proposed).stop == length
+        finish_pause(mut s, 100, 1)
+        assert preview_frame(s) == length-1 && s.frame == 0
+        act(mut s, .Dismiss)
+    }
+    assert s.rev == 1 && s.past.is_empty()
+}

@@ -51,6 +51,7 @@ priv struct Boundary {
     head: bool
     blocked: bool
     picture_end: i64
+    timeline_end: i64
     timeline_frame: i64
     reviewed: bool
 }
@@ -150,7 +151,8 @@ priv fn boundaries(s: Editor) -> Vec<Boundary> {
         let key = std.enc.hex_32(std.crypto.sha256("$before/$after"))
         let reviewed = marks.contains(key)
         let position = out.len()
-        out.push(Boundary { position, key: move key, at, label: move label, index, skipped, head, blocked, picture_end, timeline_frame, reviewed })
+        out.push(Boundary { position, key: move key, at, label: move label, index, skipped, head, blocked,
+            picture_end, timeline_end: plan.duration, timeline_frame, reviewed })
     }
     if s.joins.order == .Longest { out.sort_by_key { b => 0-b.skipped } }
     move out
@@ -198,7 +200,6 @@ priv fn go_join(mut s: Editor, b: Boundary) {
 }
 
 // Use the same bounded clock, audio cues and frame cache as pause review.
-// Stop with the picture, even if detached audio runs longer.
 priv fn play_join(mut s: Editor, b: Boundary, mode: Comparison, move draft: Option<clawcut.Cut>) {
     select_join(mut s, b)
     let span = cut_window(b, mode)
@@ -513,7 +514,7 @@ test "timeline join marks, jumps and ordering stay local and stale restores fail
     assert boundaries(s)[0].reviewed
 }
 
-test "timeline join jump from an approved MCP dialog ends with the last picture" {
+test "timeline join jump from an approved MCP dialog includes the detached audio tail" {
     let .Some(s) = example() else { assert false; return }
     let audio = std.json.decode<clawcut.Source>(r#"{"id":"a","kind":"audio","frames":120,"audio":true}"#)?
     s.project.assets.push(move audio)
@@ -536,11 +537,11 @@ test "timeline join jump from an approved MCP dialog ends with the last picture"
     scene.input_with(mut s, .Up { x: jump.x+5.0, y: jump.y+5.0 }, cuts_screen, handle)
     assert s.frame == 0 && current_join(s, boundaries(s)) == 1 && s.joins.number.is_empty() && duration(s) == 120
     act(mut s, join_event(s, .Play))
-    assert preview_frame(s) == 20 && audio_cues(s)[1].frames == 60
+    assert preview_frame(s) == 20 && audio_cues(s)[1].frames == 100
     act(mut s, .Seek { frame: 7 })
     assert preview_frame(s) == 7 && s.audition is .Idle
     act(mut s, join_event(s, .Preview))
-    assert audio_cues(s)[1].frames == 90
+    assert audio_cues(s)[1].frames == 100
     act(mut s, .Dismiss)
     assert s.popup is .Closed
     assert s.audition is .Idle && s.joins.draft.is_none() && s.playback == .Paused
