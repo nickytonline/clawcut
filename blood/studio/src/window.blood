@@ -146,8 +146,7 @@ priv fn update(mut s: Editor, move msg: Action, mut cmds: ui.Cmds<Action>) {
     }
     if jumping && s.joins.number.is_empty() { join_focus(s, .Play, mut cmds) }
     if previous is .Tool { tool: .Cuts } && s.popup is .Closed {
-        cmds.focus(ui.Id.root().child("workspace").child("editor").child("workspace").child("desk")
-            .child("timeline").child("bar").child("review").child("hit"))
+        cmds.focus(cut_trigger_id())
     }
     if previous is .Closed && s.popup is .Reopened { .. } {
         cmds.focus(ui.Id.root().child("workspace").child("notice").child("paper").child("close").child("hit"))
@@ -698,7 +697,7 @@ pub service FrameDriver {
 pub fn next_frame(mut r: ui.app.Runner<ui.app.Main, Action>, mut s: Editor) -> bool needs { ui.WindowHost } {
     let running = r.next(mut s, shell, draw, update)
     let edit = s.field_selection.is_some() || s.dialogue.paste.is_some() || pending_note(s.notes).is_some() || s.notes.form.body.paste.is_some()
-    if running && (edit || s.notes.reveal.is_some() || s.joins.reveal.is_some() || s.panel == .Chat && s.right && !s.dialogue.turns.is_empty()) {
+    if running {
         let index = r.find_slot(ui.app.MAIN) ?? return running
         let slot = r.take_slot(index) ?? return running
         if edit {
@@ -712,7 +711,10 @@ pub fn next_frame(mut r: ui.app.Runner<ui.app.Main, Action>, mut s: Editor) -> b
         }
         let revealed = reveal_note(mut slot.session.scene, mut s)
         let cut = reveal_join(mut slot.session.scene, mut s)
-        if follow_chat(mut slot.session.scene, mut s) || revealed || cut || edit {
+        let hint = cut_hint(slot.session.scene, s)
+        let changed = hint != s.cut_hint
+        s.cut_hint = hint
+        if follow_chat(mut slot.session.scene, mut s) || revealed || cut || edit || changed {
             slot.session.scene.invalidate()
             slot.session.dirty = true
         }

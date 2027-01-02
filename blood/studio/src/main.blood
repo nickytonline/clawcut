@@ -82,6 +82,8 @@ pub enum Action {
     JoinReview { revision: i64, key: str, event: JoinAction }
     UndoRestore { revision: i64 }
     JoinFocus { target: JoinFocus }
+    CutUnavailable
+    DismissCutHint
     JoinNumber { value: str }
     FindPauses
     CancelScan
@@ -160,6 +162,7 @@ pub struct Editor {
     stream_counts: Map<str,i64> = Map.new<str,i64>()
     review: Review = .Idle
     joins: JoinReview = JoinReview {}
+    cut_hint: CutHint = .Hidden
     model: str = ""
     models: ModelList = .Unchecked
     provider_tab: Provider = .Ollama
@@ -600,6 +603,8 @@ pub fn act(mut s: Editor, move msg: Action) {
         .OpenChat { id } => switch_chat(mut s, .Some(id))
         .Decide { .. } | .PauseReview { .. } | .TrimReview { .. } | .ReviewFocus { .. } | .CancelScan | .CancelRender | .RefineVisual | .ReplaceScenes | .StopExportAndQuit => {}
         .JoinReview { revision, key, event } => join_action(mut s, revision, key, event)
+        .CutUnavailable => {}
+        .DismissCutHint => if s.cut_hint is .Showing { .. } { s.cut_hint = .Dismissed }
         .JoinNumber { .. } | .JoinFocus { .. } | .InsertText | .Input { .. } => {}
         .FindPauses => { if s.chat is .Idle { find_pauses(mut s, .None) } }
         .Import => { if s.storage == .Idle { s.storage = .Picking } }

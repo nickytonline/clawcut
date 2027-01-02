@@ -97,7 +97,9 @@ The Agent panel opens with the chat field ready. **Summarize this cut** and **Su
 
 To try a recipe offline, select the Overview video and type `/clean-opening` in the Agent panel. Check **Local replay** and open **Timeline context** to inspect the saved steps. Close the preview and choose **Use skill**. Review the three-frame opening hold. Choose **Apply changes** to accept it or **Decline** to leave the clip unchanged. **Undo** restores the original opening.
 
-**Review cuts** above the timeline stays disabled until you split or trim a video. Open it and choose **Play cut**. Pause and resume at the same frame, or choose **Replay cut** when it finishes. **Mute review** also mutes the main preview. Select a row or use the arrow keys to play another cut. Home and End go to the first and last cuts. You can also enter a cut number and press Enter, or choose **Longest first** to change the order. **M** marks the current cut and plays the next unreviewed one. On the last unreviewed cut, **M** marks it and stays there.
+**Review cuts** above the timeline stays disabled until you split or trim a video. Hover over it or tab to it for an explanation. Press Escape to hide the explanation.
+
+Open **Review cuts** and choose **Play cut**. Pause and resume at the same frame, or choose **Replay cut** when it finishes. **Mute review** also mutes the main preview. Select a row or use the arrow keys to play another cut. Home and End go to the first and last cuts. You can also enter a cut number and press Enter, or choose **Longest first** to change the order. **M** marks the current cut and plays the next unreviewed one. On the last unreviewed cut, **M** marks it and stays there.
 
 Choose **Play all from start** to review the cuts in order. **Play next automatically** also works from the current cut. Pause to mark or restore a cut during automatic playback. The **With footage** comparison always stops after one example.
 

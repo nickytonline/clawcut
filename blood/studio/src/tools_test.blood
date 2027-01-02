@@ -31,7 +31,7 @@ test "manual editor review is disabled without a cut, opens after a split and di
         let review = timeline_bar().child("review")
         let scan = timeline_bar().child("pauses")
         let _ = scene.step_with(s, mut sh, ui.OutlineText {}, screen)
-        assert scene.rect_of(review.child("hit")).is_none() && scene.rect_of(scan.child("hit")).is_some()
+        assert scene.a11y.speak(review.child("hit")).contains("No timeline cuts") && scene.rect_of(scan.child("hit")).is_some()
         act(mut s, .Tool { tool: .Cuts })
         assert s.popup is .Closed
         act(mut s, .Position { index: 0, frame: 60 })
@@ -50,7 +50,7 @@ test "manual editor review is disabled without a cut, opens after a split and di
         assert s.panel == .Chat && s.question.value == "How long is this?"
         act(mut s, .Undo)
         setup_click(mut scene, mut s, review)
-        assert s.popup is .Closed && scene.rect_of(review.child("hit")).is_none()
+        assert s.popup is .Closed && scene.a11y.speak(review.child("hit")).contains("No timeline cuts")
         act(mut s, .Edit { op: "trim" })
         setup_click(mut scene, mut s, review.child("hit"))
         assert s.popup is .Tool { tool: .Cuts } && boundaries(s)[0].skipped == 1
@@ -78,7 +78,7 @@ test "manual editor disables both controls on an empty timeline and keeps pause 
     act(mut s, .Edit { op: "remove" })
     assert s.project.cut.clips.is_empty()
     setup_click(mut scene, mut s, timeline_bar().child("review"))
-    assert scene.rect_of(scan.child("hit")).is_none() && scene.rect_of(timeline_bar().child("review").child("hit")).is_none()
+    assert scene.rect_of(scan.child("hit")).is_none() && scene.a11y.speak(cut_trigger_id()).contains("No timeline cuts")
     assert s.popup is .Closed && !s.right && s.dialogue.turns.is_empty()
 }
 

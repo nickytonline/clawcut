@@ -230,6 +230,7 @@ priv fn editor_key(s: Editor, key: ui.KeyIn) -> Option<Action> {
     match key {
         .Space => .Some(.Toggle),
         .Escape => if s.disclosure is .Confirming { .. } { .Some(.Sharing { event: .Cancel }) }
+            else if s.cut_hint is .Showing { .. } { .Some(.DismissCutHint) }
             else { .Some(.ClearSelection { frame: -1 }) },
         .Left => .Some(.Step { frames: -1 }),
         .Right => .Some(.Step { frames: 1 }),

@@ -276,6 +276,7 @@ pub fn draw(_id: ui.app.Main, s: Editor, mut v: ui.View<Action>) {
             bar_keys(mut v, !(s.popup is .Closed))
         }
         editor(s, mut v)
+        draw_cut_hint(mut v, s)
         if s.storage is .ExportDialog { draft } { export_dialog(mut v, s, draft) }
         else if scanning(s) || rendering(s) {
             let render = rendering(s)

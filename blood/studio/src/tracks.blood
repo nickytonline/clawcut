@@ -23,18 +23,14 @@ priv fn bar(mut v: ui.View<Action>, s: Editor, width: f32) {
         if width > 950.0 {
             button(mut v, s, "trim", "Trim one frame", "StepBack", .Edit { op: "trim" }, 106.0, 32.0, "Trim frame", TOOLBAR, LINE, 17.0, can_trim)
         } else { tool_button(mut v, s, "trim", "Trim one frame", "StepBack", .Edit { op: "trim" }, can_trim) }
-        let count = cut_edges(s, picture_track(s)).len()
-        let review = if count == 0 { "Review cuts" } else { "Review cuts ($count)" }
         let ready = chat_ready(s)
         let scan = ready && !scan_plan(s, json("{}")).requests.is_empty()
         if compact {
             tool_button(mut v, s, "pauses", "Find pauses", "ScanSearch", .FindPauses, scan)
-            tool_button(mut v, s, "review", review, "ListChecks", .Tool { tool: .Cuts }, ready && count > 0)
         } else {
             button(mut v, s, "pauses", "Find pauses", "ScanSearch", .FindPauses, 112.0, 32.0, "Find pauses", TOOLBAR, LINE, 17.0, scan)
-            button(mut v, s, "review", review, "ListChecks", .Tool { tool: .Cuts },
-                if count == 0 { 108.0 } else { 144.0 }, 32.0, review, TOOLBAR, LINE, 17.0, ready && count > 0)
         }
+        cut_trigger(mut v, s, width)
         button(mut v, s, "flag", "Add a story beat", "Flag", .Tool { tool: .Beat })
         button(mut v, s, "note", "Add a note", "MessageSquarePlus", .Tool { tool: .Note })
         v.rect("space", ui.Box { w: .Fill })
