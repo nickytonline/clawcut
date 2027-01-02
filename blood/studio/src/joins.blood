@@ -11,6 +11,7 @@ pub struct JoinReview {
     current: Option<str> = .None
     progress: CutProgress = CutProgress {}
     order: JoinOrder = .Timeline
+    sequence: JoinSequence = .Manual
     number: str = ""
     draft: Option<clawcut.Cut> = .None
     reveal: Option<str> = .None
@@ -25,6 +26,8 @@ pub enum JoinAction {
     AdjustNumber { up: bool }
     Timeline
     Order
+    PlayAll
+    Auto
     Play
     Pause { serial: u64 }
     Across
@@ -157,7 +160,10 @@ priv fn stop_join(mut s: Editor) {
 }
 
 priv fn refresh_joins(mut s: Editor) {
-    if s.popup is .Tool { tool: .Cuts } && s.review is .Idle { stop_join(mut s) }
+    if s.popup is .Tool { tool: .Cuts } && s.review is .Idle {
+        stop_join(mut s)
+        s.joins.sequence = .Manual
+    }
 }
 
 priv fn current_join(s: Editor, joins: Vec<Boundary>) -> u64 {
@@ -230,6 +236,7 @@ priv fn source_audition(s: Editor) -> bool {
 }
 
 priv fn pause_join(mut s: Editor, serial: u64) {
+    if s.audition is .Between { serial: current, .. } && serial == current { cancel_advance(mut s); return }
     let .Playing { mode, serial: current, frame, stop } = s.audition else { return }
     if serial != current { return }
     s.sequence += 1
@@ -260,7 +267,16 @@ priv fn join_action(mut s: Editor, revision: i64, key: str, event: JoinAction) {
     let i = current_join(s, joins)
     let b = joins[i]
     if b.key != key { return }
+    if event is .Mark | .MarkNext | .Restore && !stable_join(s) { return }
     match event {
+        .PlayAll => {
+            s.joins.sequence = .Automatic
+            play_join(mut s, joins[0], .Original, .None)
+        }
+        .Auto => {
+            cancel_advance(mut s)
+            s.joins.sequence = if s.joins.sequence == .Automatic { .Manual } else { .Automatic }
+        }
         .Go { index } => { if index < joins.len() { play_join(mut s, joins[index], .Original, .None) } }
         .Jump => {
             let n = std.num.parse_u64(s.joins.number) ?? return
@@ -279,6 +295,7 @@ priv fn join_action(mut s: Editor, revision: i64, key: str, event: JoinAction) {
             seek(mut s, b.timeline_frame)
         }
         .Order => {
+            s.joins.sequence = .Manual
             s.joins.order = if s.joins.order == .Timeline { .Longest } else { .Timeline }
             let ordered = boundaries(s)
             if s.joins.order == .Longest { s.joins.current = .None }
@@ -294,7 +311,10 @@ priv fn join_action(mut s: Editor, revision: i64, key: str, event: JoinAction) {
             for n in 1..joins.len() {
                 let next = joins[(i+n)%joins.len()]
                 if !next.reviewed {
-                    if event is .MarkNext { remember_mark(mut s.joins.progress, joins, key, true) }
+                    if event is .MarkNext {
+                        remember_mark(mut s.joins.progress, joins, key, true)
+                        s.joins.sequence = .Manual
+                    }
                     play_join(mut s, next, .Original, .None)
                     return
                 }
@@ -310,7 +330,6 @@ priv fn join_action(mut s: Editor, revision: i64, key: str, event: JoinAction) {
         }
         .Preview | .Restore => {
             if b.skipped <= 0 || b.blocked || s.storage != .Idle { return }
-            if event is .Restore && s.playback == .Playing { return }
             // The stored clip has sequential timing. The engine updates its
             // linked recording and validates both ranges before committing.
             let clip = s.project.cut.clips[b.index].clone()
@@ -347,7 +366,8 @@ priv fn join_panel(mut v: ui.View<Action>, s: Editor, width: f32) {
     if joins.is_empty() { label(mut v, s, "No video splits or trims yet."); return }
     let i = current_join(s, joins)
     let b = joins[i]
-    let idle = s.playback != .Playing
+    let idle = !(s.audition is .Playing { .. } | .Between { .. })
+    let stable = stable_join(s)
     let marked = b.reviewed
     let count = 0u64
     for item in joins { if item.reviewed { count += 1 } }
@@ -362,7 +382,8 @@ priv fn join_panel(mut v: ui.View<Action>, s: Editor, width: f32) {
             } else {
                 captioned_image(mut v, s, .Cuts, ui.Size { w, h }, s.joins.image, paint(mut v, s, ACTIVE, 6.0))
             }
-            let title = if join_mode(s) == .Proposed { "Preview with footage restored" }
+            let title = if s.audition is .Between { .. } { "Next cut…" }
+                else if join_mode(s) == .Proposed { "Preview with footage restored" }
                 else if source_audition(s) { "Skipped source footage" }
                 else if s.audition is .Failed { .. } { s.status.clone() }
                 else { name(s.project, s.project.cut.clips[b.index]) }
@@ -390,13 +411,13 @@ priv fn join_panel(mut v: ui.View<Action>, s: Editor, width: f32) {
                     if independent(s) { label(mut v, s, "Independent audio stays in place.", 12.0, 1, DIM) }
                     v.row("footage", ui.Box { gap: 6.0 }) { mut v =>
                         join_button(mut v, s, b.key, "With footage", .Preview, 116.0, s.storage == .Idle, join_mode(s) == .Proposed)
-                        join_button(mut v, s, b.key, "Restore ${b.skipped}f", .Restore, 106.0, idle && s.storage == .Idle)
+                        join_button(mut v, s, b.key, "Restore ${b.skipped}f", .Restore, 106.0, stable && s.storage == .Idle)
                     }
                 }
             }
             v.row("progress", ui.Box { gap: 6.0 }) { mut v =>
-                join_button(mut v, s, b.key, if marked { "Unmark" } else { "Mark reviewed" }, .Mark, 106.0)
-                if joins.len() > 1 { join_button(mut v, s, b.key, "Mark & next", .MarkNext, 116.0, pending) }
+                join_button(mut v, s, b.key, if marked { "Unmark" } else { "Mark reviewed" }, .Mark, 106.0, stable)
+                if joins.len() > 1 { join_button(mut v, s, b.key, "Mark & next", .MarkNext, 116.0, stable && pending) }
             }
             v.row("jump", ui.Box { gap: 5.0 }) { mut v =>
                 let spec = ui.FieldSpec { w: fixed(56.0), h: fixed(30.0), font: .Some(face(13.0, 0)),
@@ -416,12 +437,13 @@ priv fn join_panel(mut v: ui.View<Action>, s: Editor, width: f32) {
     v.row("navigate", ui.Box { gap: 6.0, align: .Center }) { mut v =>
         join_button(mut v, s, b.key, "Previous", .Go { index: i-std.num.min(i, 1) }, 85.0, i > 0)
         join_button(mut v, s, b.key, "Next", .Go { index: i+1 }, 66.0, i+1 < joins.len())
-        label(mut v, s, if pending { "← → Navigate   ·   M Mark & next" } else { "← → Navigate   ·   M Mark reviewed" }, 12.0, 1, DIM)
+        let hint = if !stable { "Pause to mark or restore a cut" }
+            else if pending { "← → Navigate   ·   M Mark & next" } else { "← → Navigate   ·   M Mark reviewed" }
+        label(mut v, s, hint, 12.0, 1, DIM)
         v.rect("space", ui.Box { w: .Fill })
         join_button(mut v, s, b.key, "Next unreviewed", .Next, 128.0, pending)
     }
-    let warning = if s.joins.progress.save == .Failed { "    ·    Couldn’t save marks on this device" } else { "" }
-    label(mut v, s, "Current timeline    ·    $count of ${joins.len()} reviewed$warning", 14.0, 2)
+    sequence_row(mut v, s, b.key, count, joins.len())
     join_list(mut v, s, joins, i, width)
 }
 
@@ -549,8 +571,10 @@ test "timeline join preview and restore use the same linked update and one undo"
     act(mut s, join_event(s, .Play))
     assert preview_frame(s) == 0 && audio_cues(s)[1].offset == 45
     assert audio_cues(s)[1].delay == 25 && audio_cues(s)[1].frames == 60
+    act(mut s, join_event(s, .Auto))
     act(mut s, join_event(s, .Restore))
     assert s.rev == before
+    act(mut s, join_event(s, .Auto))
     act(mut s, join_event(s, .Stop))
     act(mut s, join_event(s, .Preview))
     let draft = preview_cut(s)
@@ -601,7 +625,9 @@ test "timeline join offers Removed only for skipped footage" {
     assert !caption_available(s, .Cuts) && current_caption(s, .Cuts).is_empty()
     assert audio_cues(s).len() == 1 && audio_cues(s)[0].frames == 10 && audio_cues(s)[0].offset == 0
     act(mut s, .Captions { view: .Cuts })
+    act(mut s, join_event(s, .Auto))
     act(mut s, join_event(s, .Restore))
+    act(mut s, join_event(s, .Auto))
     act(mut s, join_event(s, .Play))
     assert preview_revision(s) == first && s.review_captions
     let stale = join_event(s, .Removed)

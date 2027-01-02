@@ -318,6 +318,7 @@ priv fn check_box(mut v: ui.View<Action>, s: Editor, key: str, title: str, move 
         }
         if enabled {
             hit(mut v, title, action.clone())
+            if action is .JoinReview { .. } { ignore_repeated_mark(mut v) }
             v.on_key(.Enter, ui.Mods {}, action.clone())
             v.on_key(.Space, ui.Mods {}, action.clone())
             v.describe_switch(checked)

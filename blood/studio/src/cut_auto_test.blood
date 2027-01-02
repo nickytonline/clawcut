@@ -1,0 +1,129 @@
+namespace studio
+
+test "timeline join sequence plays from the start and waits before advancing" {
+    provide { std.sys.MemFs } {
+        let .Some(s) = trimmed_example() else { assert false; return }
+        let scene = ui.Scene.open<Action>(4096, 900.0, 642.0)
+        scene.prefer(.Instant)
+        let sh = ui.FakeShell {}
+        let clock = Transport {}
+        setup_click(mut scene, mut s, timeline_bar().child("review").child("hit"))
+        act(mut s, join_event(s, .Go { index: 1 }))
+        scene.invalidate()
+        let _ = scene.step_with(s, mut sh, ui.OutlineText {}, screen)
+        let row = cuts_paper().child("sequence")
+        let all = row.child("Play all from start").child("hit")
+        assert scene.rect_of(all).is_some()
+        setup_click(mut scene, mut s, all)
+        assert s.playback == .Playing && current_join(s, boundaries(s)) == 0
+        transport(mut s, mut clock, ".", 500)
+        transport(mut s, mut clock, ".", 2500)
+        assert s.audition is .Between { frame: 59, until: 3200, .. } && s.playback == .Paused
+        transport(mut s, mut clock, ".", 3199)
+        assert current_join(s, boundaries(s)) == 0 && audio_cues(s).is_empty()
+        transport(mut s, mut clock, ".", 3200)
+        assert current_join(s, boundaries(s)) == 1 && s.playback == .Playing && preview_frame(s) == 20
+        transport(mut s, mut clock, ".", 3300)
+        transport(mut s, mut clock, ".", 5300)
+        assert s.audition is .FinishedCut { frame: 79, .. } && s.playback == .Paused
+        assert s.rev == 1 && s.past.is_empty() && s.joins.progress.recent.is_empty()
+    }
+}
+
+test "timeline join sequence guards marks and restores until paused and cancels queued advances" {
+    let .Some(s) = trimmed_example() else { assert false; return }
+    let scene = ui.Scene.open<Action>(4096, 1050.0, 700.0)
+    scene.prefer(.Instant)
+    let sh = ui.FakeShell {}
+    setup_click(mut scene, mut s, timeline_bar().child("review").child("hit"))
+    let option = cuts_paper().child("sequence").child("option").child("auto").child("hit")
+    let mark = cuts_paper().child("example").child("controls").child("progress").child("Mark reviewed").child("hit")
+    setup_click(mut scene, mut s, option)
+    assert scene.focused() == option && s.joins.sequence == .Automatic
+    let _ = scene.step_with(s, mut sh, ui.OutlineText {}, screen)
+    assert scene.a11y.speak(option).contains("Play next automatically")
+    setup_click(mut scene, mut s, cut_play())
+    for waiting in [false, true] {
+        if waiting { finish_pause(mut s, 100, 1) }
+        scene.invalidate()
+        let _ = scene.step_with(s, mut sh, ui.OutlineText {}, screen)
+        assert scene.rect_of(mark).is_none() && !stable_join(s)
+        scene.input_with(mut s, .Key { key: .Char { ch: 109 } }, screen, handle)
+        for event in [JoinAction.Mark, JoinAction.MarkNext, JoinAction.Restore] {
+            act(mut s, join_event(s, event))
+        }
+        assert s.joins.progress.recent.is_empty() && s.rev == 1 && current_join(s, boundaries(s)) == 0
+    }
+    setup_click(mut scene, mut s, cut_play())
+    advance_pause(mut s, 5000)
+    assert stable_join(s) && s.audition is .FinishedCut { .. } && s.joins.sequence == .Automatic
+    setup_click(mut scene, mut s, cut_play())
+    finish_pause(mut s, 6000, 2)
+    scene.invalidate()
+    let _ = scene.step_with(s, mut sh, ui.OutlineText {}, screen)
+    scene.input_with(mut s, .Focus { id: option }, screen, handle)
+    scene.input_with(mut s, .Key { key: .Space }, screen, handle)
+    advance_pause(mut s, 10000)
+    assert s.audition is .FinishedCut { .. } && s.joins.sequence == .Manual
+    act(mut s, join_event(s, .PlayAll))
+    act(mut s, join_event(s, .Pause { serial: audition_id(s) }))
+    act(mut s, join_event(s, .MarkNext))
+    assert s.joins.sequence == .Manual && current_join(s, boundaries(s)) == 1 && s.playback == .Playing
+    assert boundaries(s)[0].reviewed && s.past.is_empty()
+    act(mut s, join_event(s, .Restore))
+    assert s.rev == 2 && s.past.len() == 1 && s.playback == .Paused && duration(s) == 110
+}
+
+test "timeline join sequence waits after With footage and advances from Removed only to Timeline" {
+    let .Some(s) = trimmed_example() else { assert false; return }
+    act(mut s, .Tool { tool: .Cuts })
+    act(mut s, join_event(s, .PlayAll))
+    act(mut s, join_event(s, .Preview))
+    finish_pause(mut s, 100, 1)
+    advance_pause(mut s, 1000)
+    assert s.audition is .FinishedCut { mode: .Proposed, .. } && s.joins.sequence == .Automatic
+    assert current_join(s, boundaries(s)) == 0
+    act(mut s, join_event(s, .Removed))
+    finish_pause(mut s, 1200, 2)
+    assert s.audition is .Between { mode: .Removed, .. } && source_audition(s)
+    assert !caption_available(s, .Cuts) && preview_cut(s).clips[0].frames == 10
+    advance_pause(mut s, 1900)
+    assert s.audition is .Playing { mode: .Original, .. } && current_join(s, boundaries(s)) == 1
+    assert s.joins.draft.is_none() && s.joins.sequence == .Automatic && s.rev == 1
+    act(mut s, join_event(s, .Order))
+    assert s.joins.sequence == .Manual && s.audition is .PausedCut { .. }
+    act(mut s, join_event(s, .PlayAll))
+    assert boundaries(s)[0].skipped == 30 && preview_frame(s) == 20
+    finish_pause(mut s, 3000, 3)
+    act(mut s, .Dismiss)
+    advance_pause(mut s, 5000)
+    assert s.popup is .Closed && s.audition is .Idle && s.playback == .Paused
+    act(mut s, .Tool { tool: .Cuts })
+    assert s.joins.sequence == .Manual && s.joins.order == .Timeline && current_join(s, boundaries(s)) == 0
+}
+
+test "timeline join sequence rejects late failures and stops on a matching error during the gap" {
+    provide { std.sys.MemFs } {
+        let .Some(s) = trimmed_example() else { assert false; return }
+        let clock = Transport {}
+        act(mut s, .Tool { tool: .Cuts })
+        act(mut s, join_event(s, .PlayAll))
+        let token = audition_id(s)
+        transport(mut s, mut clock, ".", 0)
+        let serial = clock.serial
+        transport(mut s, mut clock, ".", 2100)
+        assert s.audition is .Between { .. }
+        assert write("./monitor-result", "error-$serial")
+        transport(mut s, mut clock, ".", 2800)
+        assert s.audition is .Failed { audio: true } && current_join(s, boundaries(s)) == 0
+        act(mut s, join_event(s, .PlayAll))
+        let requested = ""
+        frame_failed(mut s, token, mut requested)
+        assert s.audition is .Playing { .. } && requested.is_empty()
+        finish_pause(mut s, 4100, 4)
+        let current = audition_id(s)
+        frame_failed(mut s, current, mut requested)
+        advance_pause(mut s, 5000)
+        assert s.audition is .Failed { audio: false } && s.playback == .Paused && s.past.is_empty()
+    }
+}

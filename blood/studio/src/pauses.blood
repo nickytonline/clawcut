@@ -476,7 +476,7 @@ priv fn finish_pause(mut s: Editor, now: u64, monitor: u64) {
     s.audition = .Idle
     s.playback = .Paused
     if s.popup is .Tool { tool: .Cuts } {
-        s.audition = .FinishedCut { mode, serial, frame: stop-1 }
+        finish_join(mut s, mode, serial, stop-1, now, monitor)
         return
     }
     let .Pending { batch, revision, .. } = s.review else { s.joins.draft = .None; return }
@@ -489,6 +489,7 @@ priv fn finish_pause(mut s: Editor, now: u64, monitor: u64) {
 priv fn advance_pause(mut s: Editor, now: u64) {
     let .Between { mode, until, .. } = s.audition else { return }
     if now < until { return }
+    if s.popup is .Tool { tool: .Cuts } { advance_join(mut s); return }
     s.audition = .Idle
     let .Some(t) = current_batch(s) else { return }
     // The one-based current number is the zero-based index of its successor.
